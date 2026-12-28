@@ -1,0 +1,113 @@
+// Claude 02 Denge - log'da pozlama ve beyaz dengesi (Offset)
+// Claude davinci-referans-stil skill'i tarafindan uretildi.
+DEFINE_UI_PARAMS(p_calisma, Calisma uzayi, DCTLUI_COMBO_BOX, 0, { W_DWG, W_AWG3 }, { DaVinci Wide Gamut Intermediate, ARRI AWG3 LogC3 })
+DEFINE_UI_PARAMS(p_poz, Pozlama stop, DCTLUI_SLIDER_FLOAT, 0.0, -3.0, 3.0, 0.01)
+DEFINE_UI_PARAMS(p_dsic, Beyaz dengesi sicak soguk, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_dyem, Yesil magenta, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+
+
+__DEVICE__ float c01(float v) { return _fminf(_fmaxf(v, 0.0f), 1.0f); }
+__DEVICE__ float luma(float r, float g, float b) { return 0.2126f * r + 0.7152f * g + 0.0722f * b; }
+__DEVICE__ float3 from_ycc(float Y, float cb, float cr) {
+    float R = Y + 1.5748f * cr;
+    float B = Y + 1.8556f * cb;
+    float G = (Y - 0.2126f * R - 0.0722f * B) / 0.7152f;
+    return make_float3(R, G, B);
+}
+__DEVICE__ float3 clip3(float3 c) { return make_float3(c01(c.x), c01(c.y), c01(c.z)); }
+__DEVICE__ float3 mix3(float3 a, float3 b, float t) {
+    return make_float3(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), a.z + t * (b.z - a.z));
+}
+
+__DEVICE__ float cam_dec(int k, float y) {
+    if (k == 0 || k == 1 || k == 2) {  // Sony S-Log3
+        if (y >= 171.2102946929f / 1023.0f) { return _powf(10.0f, (y * 1023.0f - 420.0f) / 261.5f) * 0.19f - 0.01f; }
+        return (y * 1023.0f - 95.0f) * 0.01125f / (171.2102946929f - 95.0f);
+    }
+    if (k == 3) {  // ARRI LogC3 EI800
+        if (y > 0.149658f) { return (_powf(10.0f, (y - 0.385537f) / 0.24719f) - 0.052272f) / 5.555556f; }
+        return (y - 0.092809f) / 5.367655f;
+    }
+    if (k == 4) {  // ARRI LogC4
+        if (y >= 0.0f) { return (_powf(2.0f, 14.0f * (y - 0.0928641251f) / 0.907135875f + 6.0f) - 64.0f) / 2231.82631f; }
+        return y * 0.113597209f - 0.0180569961f;
+    }
+    if (k == 5) {  // RED Log3G10
+        if (y < 0.0f) { return y / 15.1927f - 0.01f; }
+        return (_powf(10.0f, y / 0.224282f) - 1.0f) / 155.975327f - 0.01f;
+    }
+    if (k == 6) {  // Blackmagic Film Gen5
+        if (y < 8.28360593f * 0.005f + 0.0924657534f) { return (y - 0.0924657534f) / 8.28360593f; }
+        return _expf((y - 0.530013339f) / 0.0869287607f) - 0.00549407243f;
+    }
+    if (k == 7) {  // Canon Log 3 (v1.2)
+        float x;
+        if (y < 0.097465473f) { x = -(_powf(10.0f, (0.12783901f - y) / 0.36726845f) - 1.0f) / 14.98325f; }
+        else if (y <= 0.15277891f) { x = (y - 0.12512219f) / 1.9754798f; }
+        else { x = (_powf(10.0f, (y - 0.12240537f) / 0.36726845f) - 1.0f) / 14.98325f; }
+        return x * 0.9f;
+    }
+    if (k == 8) {  // Canon Log 2 (v1.2)
+        float x;
+        if (y < 0.092864125f) { x = -(_powf(10.0f, (0.092864125f - y) / 0.24136077f) - 1.0f) / 87.0993755f; }
+        else { x = (_powf(10.0f, (y - 0.092864125f) / 0.24136077f) - 1.0f) / 87.0993755f; }
+        return x * 0.9f;
+    }
+    if (k == 9) {  // Panasonic V-Log
+        if (y < 0.181f) { return (y - 0.125f) / 5.6f; }
+        return _powf(10.0f, (y - 0.598206f) / 0.241514f) - 0.00873f;
+    }
+    if (k == 10) {  // F-Log
+        if (y < 0.100537775f) { return (y - 0.092864f) / 8.735631f; }
+        return _powf(10.0f, (y - 0.790453f) / 0.344676f) / 0.555556f - 0.009468f / 0.555556f;
+    }
+    if (k == 11) {  // F-Log2
+        if (y < 0.100686685f) { return (y - 0.092864f) / 8.799461f; }
+        return _powf(10.0f, (y - 0.384316f) / 0.245281f) / 5.555556f - 0.064829f / 5.555556f;
+    }
+    if (k == 12) {  // N-Log
+        if (y < 0.441837732f) { float q = y / 0.635386119f; return q * q * q - 0.0075f; }
+        return _expf((y - 0.605083089f) / 0.146627566f);
+    }
+    if (k == 13) {  // DJI D-Log
+        if (y <= 0.14f) { return (y - 0.0929f) / 6.025f; }
+        return (_powf(10.0f, 3.89616f * y - 2.27752f) - 0.0108f) / 0.9892f;
+    }
+    if (k == 14) {  // Apple Log
+        float Pt = 47.28711236f * (0.01f + 0.05641088f) * (0.01f + 0.05641088f);
+        if (y >= Pt) { return _powf(2.0f, (y - 0.69336945f) / 0.08550479f) - 0.00964052f; }
+        if (y >= 0.0f) { return _sqrtf(y / 47.28711236f) - 0.05641088f; }
+        return -0.05641088f;
+    }
+    return y;
+}
+__DEVICE__ float ws_enc(int w, float L) {
+    if (w == 0) {  // DaVinci Intermediate
+        if (L <= 0.00262409f) { return L * 10.44426855f; }
+        return 0.07329248f * (_log2f(L + 0.0075f) + 7.0f);
+    }
+    if (L > 0.010591f) { return 0.24719f * _log10f(5.555556f * L + 0.052272f) + 0.385537f; }  // LogC3
+    return 5.367655f * L + 0.092809f;
+}
+__DEVICE__ float ws_dec(int w, float V) {
+    if (w == 0) {
+        if (V <= 0.02740668f) { return V / 10.44426855f; }
+        return _powf(2.0f, V / 0.07329248f - 7.0f) - 0.0075f;
+    }
+    if (V > 0.149658f) { return (_powf(10.0f, (V - 0.385537f) / 0.24719f) - 0.052272f) / 5.555556f; }
+    return (V - 0.092809f) / 5.367655f;
+}
+__DEVICE__ float ws_stop(int w) { return (w == 0) ? 0.071156272f : 0.0717115262f; }
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{
+    float3 c = make_float3(p_R, p_G, p_B);
+
+    {
+        float st = ws_stop((int)p_calisma);
+        c = make_float3(c.x + st * (p_poz + 0.5f * p_dsic - 0.25f * p_dyem),
+                        c.y + st * (p_poz + 0.5f * p_dyem),
+                        c.z + st * (p_poz - 0.5f * p_dsic - 0.25f * p_dyem));
+    }
+    return c;
+}

@@ -1,0 +1,148 @@
+// Claude Parcali - parcali (bolgesel) renk: gunes yonu, dogrusal gecis, daire, vinyet, renk secici.
+// Effects > OpenFX > DCTL > Claude_Parcali. Rec.709 (ekran) goruntude, Claude agacinin sonunda (09'dan sonra) kullan.
+// "Gunes yonu (otomatik)": kare kendi icinde taranir, en parlak bolgenin yonu bulunur; o taraf sicak ve aydinlik,
+// karsi taraf hafif koyu ve serin olur. Her klipte kendiliginden calisir.
+
+DEFINE_UI_PARAMS(p_mod, Mod, DCTLUI_COMBO_BOX, 0, { M_GUNES, M_DOGRUSAL, M_DAIRE, M_VINYET, M_SECICI }, { Isik yonu - gunes otomatik, Golge gecisi - dogrusal, Isik havuzu - daire ozne, Kenar golgesi - vinyet, Renk secici - qualifier })
+DEFINE_UI_PARAMS(p_guc, Guc, DCTLUI_SLIDER_FLOAT, 0.6, 0.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_oto, Yonu otomatik bul, DCTLUI_CHECK_BOX, 1)
+DEFINE_UI_PARAMS(p_aci, Yon acisi, DCTLUI_SLIDER_FLOAT, 135.0, -180.0, 180.0, 1.0)
+DEFINE_UI_PARAMS(p_cx, Merkez X, DCTLUI_SLIDER_FLOAT, 0.5, 0.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_cy, Merkez Y, DCTLUI_SLIDER_FLOAT, 0.5, 0.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_boyut, Boyut, DCTLUI_SLIDER_FLOAT, 0.35, 0.05, 1.5, 0.01)
+DEFINE_UI_PARAMS(p_yum, Yumusaklik, DCTLUI_SLIDER_FLOAT, 0.6, 0.02, 1.5, 0.01)
+DEFINE_UI_PARAMS(p_ipoz, Ic pozlama, DCTLUI_SLIDER_FLOAT, 0.25, -2.0, 2.0, 0.01)
+DEFINE_UI_PARAMS(p_isic, Ic sicaklik, DCTLUI_SLIDER_FLOAT, 0.35, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_idoy, Ic doygunluk, DCTLUI_SLIDER_FLOAT, 1.05, 0.0, 2.0, 0.01)
+DEFINE_UI_PARAMS(p_dpoz, Dis pozlama, DCTLUI_SLIDER_FLOAT, -0.25, -2.0, 2.0, 0.01)
+DEFINE_UI_PARAMS(p_dsic, Dis sicaklik, DCTLUI_SLIDER_FLOAT, -0.1, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_ddoy, Dis doygunluk, DCTLUI_SLIDER_FLOAT, 0.95, 0.0, 2.0, 0.01)
+DEFINE_UI_PARAMS(p_hedef, Secici hedef, DCTLUI_COMBO_BOX, 0, { S_GOK, S_TEN, S_YESIL, S_TAS, S_OZEL }, { Gokyuzu, Ten, Yesil, Sicak tas, Ozel ton acisi })
+DEFINE_UI_PARAMS(p_haci, Ozel ton acisi, DCTLUI_SLIDER_FLOAT, 200.0, 0.0, 360.0, 1.0)
+DEFINE_UI_PARAMS(p_hgen, Ozel ton genisligi, DCTLUI_SLIDER_FLOAT, 30.0, 5.0, 90.0, 1.0)
+DEFINE_UI_PARAMS(p_hkay, Secili tonu kaydir, DCTLUI_SLIDER_FLOAT, 0.0, -30.0, 30.0, 0.5)
+DEFINE_UI_PARAMS(p_goster, Maskeyi goster, DCTLUI_CHECK_BOX, 0)
+DEFINE_UI_PARAMS(p_koru, Parade koruma 36-977, DCTLUI_CHECK_BOX, 1)
+
+__DEVICE__ float c01(float v) { return _fminf(_fmaxf(v, 0.0f), 1.0f); }
+
+__DEVICE__ float ss(float a, float b, float x) {
+    float t = c01((x - a) / (b - a));
+    return t * t * (3.0f - 2.0f * t);
+}
+
+__DEVICE__ float luma(float r, float g, float b) { return 0.2126f * r + 0.7152f * g + 0.0722f * b; }
+
+// yumusak taban/tavan: kanal 0'a dusmez, 1023'u asmaz (09 KORUMA ile ayni formul)
+__DEVICE__ float softfloor(float x, float F, float k0) {
+    if (F <= 0.0f) { return x; }
+    float k = _fmaxf(k0, F);
+    float T = F + k;
+    if (x >= T) { return x; }
+    float a = 1.0f - F / k;
+    float u = c01(x / T);
+    return F + k * (a * u + (1.0f - a) * u * u);
+}
+__DEVICE__ float koru(float x) { return c01(1.0f - softfloor(1.0f - softfloor(x, 0.035f, 0.08f), 0.045f, 0.10f)); }
+
+// pozlama (ekran gamma 2.4'te), sicaklik, doygunluk
+__DEVICE__ float3 duzelt(float3 c, float poz, float sic, float doy) {
+    float m = _powf(2.0f, poz / 2.4f);
+    float r = c.x * m * (1.0f + 0.12f * sic);
+    float g = c.y * m * (1.0f + 0.01f * sic);
+    float b = c.z * m * (1.0f - 0.12f * sic);
+    float y = luma(r, g, b);
+    return make_float3(y + doy * (r - y), y + doy * (g - y), y + doy * (b - y));
+}
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, __TEXTURE__ p_TexR, __TEXTURE__ p_TexG, __TEXTURE__ p_TexB)
+{
+    float r = _tex2D(p_TexR, p_X, p_Y);
+    float g = _tex2D(p_TexG, p_X, p_Y);
+    float b = _tex2D(p_TexB, p_X, p_Y);
+    float3 c = make_float3(r, g, b);
+    float W = (float)p_Width, H = (float)p_Height;
+    float asp = W / H;
+    float u = (float)p_X / W, v = (float)p_Y / H;   // 0..1
+    float m = 0.0f;                                  // maske: 1 = ic (duzeltme), 0 = dis
+
+    if (p_mod == M_GUNES || p_mod == M_DOGRUSAL) {
+        float dx, dy, kx = 0.5f, ky = 0.5f;
+        if (p_mod == M_GUNES && p_oto == 1) {
+            // 8x5 izgarada en parlak bolgelerin agirlik merkezi = isik kaynaginin yonu
+            // ortalamadan belirgin parlak noktalar sayilir: duz bir gokyuzu degil, isigin vurdugu taraf bulunur
+            float ort = 0.0f;
+            for (int j = 0; j < 5; j++) {
+                for (int i = 0; i < 8; i++) {
+                    int xs = (int)((i + 0.5f) * W / 8.0f);
+                    int yy = (int)((j + 0.5f) * H / 5.0f);
+                    ort += luma(_tex2D(p_TexR, xs, yy), _tex2D(p_TexG, xs, yy), _tex2D(p_TexB, xs, yy)) / 40.0f;
+                }
+            }
+            float sw = 0.0f, sx = 0.0f, sy = 0.0f;
+            for (int j = 0; j < 5; j++) {
+                for (int i = 0; i < 8; i++) {
+                    int xs = (int)((i + 0.5f) * W / 8.0f);
+                    int yy = (int)((j + 0.5f) * H / 5.0f);
+                    float w = _fmaxf(luma(_tex2D(p_TexR, xs, yy), _tex2D(p_TexG, xs, yy), _tex2D(p_TexB, xs, yy)) - ort - 0.04f, 0.0f);
+                    w = w * w;
+                    sw += w; sx += w * ((i + 0.5f) / 8.0f); sy += w * ((j + 0.5f) / 5.0f);
+                }
+            }
+            if (sw > 1e-5f) { kx = sx / sw; ky = sy / sw; } else { kx = 0.5f; ky = 0.0f; }
+            dx = (kx - 0.5f) * asp; dy = ky - 0.5f;
+            float l = _sqrtf(dx * dx + dy * dy);
+            if (l < 0.05f) { dx = 0.0f; dy = -1.0f; } else { dx /= l; dy /= l; }
+        } else {
+            float a = p_aci * 0.0174532925f;
+            dx = _cosf(a); dy = -_sinf(a);
+            kx = p_cx; ky = p_cy;
+        }
+        // isik tarafina dogru dogrusal gecis
+        float px = (u - (p_mod == M_GUNES ? 0.5f : p_cx)) * asp, py = v - (p_mod == M_GUNES ? 0.5f : p_cy);
+        float t = (px * dx + py * dy) / (0.5f * _sqrtf(asp * asp + 1.0f));
+        m = ss(-p_yum * 0.5f, p_yum * 0.5f, t);
+        if (p_mod == M_GUNES) {
+            // kaynagin cevresine yumusak bir isik halesi
+            float hx = (u - kx) * asp, hy = v - ky;
+            float hd = _sqrtf(hx * hx + hy * hy);
+            m = _fmaxf(m, 0.8f * (1.0f - ss(p_boyut * 0.3f, p_boyut * 0.3f + p_yum, hd)));
+        }
+    } else if (p_mod == M_DAIRE || p_mod == M_VINYET) {
+        float cx = p_mod == M_VINYET ? 0.5f : p_cx, cy = p_mod == M_VINYET ? 0.5f : p_cy;
+        float hx = (u - cx) * asp, hy = v - cy;
+        float d = _sqrtf(hx * hx + hy * hy);
+        float rr = p_mod == M_VINYET ? 0.35f + 0.5f * p_boyut : p_boyut;
+        m = 1.0f - ss(rr, rr + p_yum * 0.5f, d);
+    } else {
+        // renk secici (qualifier): ton acisi + doygunluk + parlaklik kapisi
+        float y = luma(r, g, b);
+        float cb = (b - y) / 1.8556f, cr = (r - y) / 1.5748f;
+        float ch = _sqrtf(cb * cb + cr * cr);
+        float h = _atan2f(cr, cb) * 57.2957795f;
+        if (h < 0.0f) { h += 360.0f; }
+        // hazir hedefler: ton merkezi ve genislik (gokyuzu teal ile mavi arasinda genis tutulur)
+        float hm = p_hedef == S_GOK ? 308.0f : (p_hedef == S_TEN ? 123.0f : (p_hedef == S_YESIL ? 225.0f : (p_hedef == S_TAS ? 135.0f : p_haci)));
+        float hw = p_hedef == S_GOK ? 50.0f : (p_hedef == S_TEN ? 28.0f : (p_hedef == S_YESIL ? 40.0f : (p_hedef == S_TAS ? 35.0f : p_hgen)));
+        float dh = _fabs(h - hm);
+        if (dh > 180.0f) { dh = 360.0f - dh; }
+        m = (1.0f - ss(hw * 0.5f, hw, dh)) * ss(0.012f, 0.035f, ch) * ss(0.04f, 0.12f, y);
+        if (p_hedef == S_GOK) { m *= ss(0.22f, 0.38f, y); }
+        if (p_hkay != 0.0f && m > 0.0f) {
+            float a = p_hkay * m * 0.0174532925f;
+            float cs = _cosf(a), sn = _sinf(a);
+            float nb = cb * cs - cr * sn, nr = cb * sn + cr * cs;
+            r = y + 1.5748f * nr; b = y + 1.8556f * nb; g = (y - 0.2126f * r - 0.0722f * b) / 0.7152f;
+            c = make_float3(r, g, b);
+        }
+    }
+
+    if (p_goster == 1) { return make_float3(m, m, m); }
+    float3 ic = duzelt(c, p_ipoz, p_isic, p_idoy);
+    float3 dis = p_mod == M_SECICI ? c : duzelt(c, p_dpoz, p_dsic, p_ddoy);
+    float3 o = make_float3(dis.x + m * (ic.x - dis.x), dis.y + m * (ic.y - dis.y), dis.z + m * (ic.z - dis.z));
+    float k = p_guc;
+    float3 s = make_float3(c.x + k * (o.x - c.x), c.y + k * (o.y - c.y), c.z + k * (o.z - c.z));
+    if (p_koru == 1) { s = make_float3(koru(s.x), koru(s.y), koru(s.z)); }
+    return s;
+}
