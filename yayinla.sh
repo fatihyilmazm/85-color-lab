@@ -16,6 +16,7 @@ fi
 CIKTI="$(mktemp -d)"; trap 'rm -rf "$CIKTI"' EXIT
 python3 -B yap.py --surum "$SURUM" --cikti "$CIKTI" --indirme "https://github.com/$REPO/releases/download/v$SURUM"
 python3 -B testler/test_guncelle.py "$CIKTI/85_Color_Lab_$SURUM/panel"
+python3 -B testler/test_uyum20.py "$CIKTI/85_Color_Lab_$SURUM/panel"   # Resolve 20 uyumu (zstd kitaplığı yoksa atlanır)
 # gizlilik kapısı: kişisel yol (örnek şablon yolu /Users/kullanici hariç) ya da anahtar benzeri metin varsa durur
 python3 -B - "$CIKTI/85_Color_Lab_$SURUM" <<'PY'
 import os, re, sys

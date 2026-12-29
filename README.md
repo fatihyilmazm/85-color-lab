@@ -6,6 +6,7 @@ DaVinci Resolve'un Color sayfasında çalışan renk paneli. Klibi ölçer, kame
 
 ## Kullanmak
 Gerekenler: Mac, **DaVinci Resolve Studio** (Resolve 21.1 ücretsiz sürümden script desteğini kaldırdı).
+Resolve 20.x (Studio) için `.drx` biçimi, Sis ve CST sürüm dizesi uyarlandı; **gerçek Resolve 20'de henüz denenmedi**, Resolve'suz testi `testler/test_uyum20.py`.
 [Releases](../../releases/latest) bölümünden zip'i indir, içindeki `OKU.md` kurulumu anlatır. Bir kez kurduktan sonra yeni sürümler kendiliğinden gelir.
 
 ## Depo

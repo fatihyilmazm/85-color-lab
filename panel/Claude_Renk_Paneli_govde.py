@@ -261,6 +261,11 @@ if resolve is None:
     except OSError:
         pass
     raise RuntimeError(_m)
+try:  # Resolve sürümü (29 Aralık): 20.x için .drx biçimi, Sis (20.2+) ve CST sürüm dizesi uyarlanır. 21+ ya da bilinmiyorsa hiçbir şey değişmez.
+    RESOLVE_SURUM = X.hedef_ayarla(resolve.GetVersion())
+except Exception:
+    RESOLVE_SURUM = X.hedef_ayarla(None)
+SIS_DESTEK = X.sis_destek()
 fu = resolve.Fusion()
 ui = fu.UIManager
 try:
@@ -1699,7 +1704,7 @@ def yeni_agac(item, deger=None):
                 if not nodlar and sis_guc_deger(deger.get(X.SIS)) > 0:
                     X.sis_ekle(yol, yol, deger[X.SIS]["guc"])  # Sis açıksa yeni ağaca da konur
         stab_kalkan(item)
-        if not item.GetNodeGraph(1).ApplyGradeFromDRX(os.path.splitext(kendi[-1])[0] + ".drx" if kendi else yol, 0):
+        if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(os.path.splitext(kendi[-1])[0] + ".drx" if kendi else yol), 0):
             return None
         g = item.GetNodeGraph(1)
         if not gercek(g):
@@ -1926,12 +1931,12 @@ SIS_ALT = 0.1  # Sis açıksa en az bu güç: açılınca etkisi görünsün (Gl
 def sis_acik(PL):
     """13 SİS (Cinematic Haze) varsayılan KAPALI (22 Aralık, kullanıcı: "sis efektini açabilmeliyiz"; Glow gibi kapalı gelir). Sis kaydırıcısı > 0 ise açılır.
     Efekt ağır (her karede yapay zekâ derinlik haritası): kapalıyken node işlenmez, hiç açılmamış klipte node ağaçta bile yoktur."""
-    return float((PL or {}).get("sis", 0.0) or 0.0) > 0.0
+    return SIS_DESTEK and float((PL or {}).get("sis", 0.0) or 0.0) > 0.0
 
 
 def sis_guc(PL):
     s = float((PL or {}).get("sis", 0.0) or 0.0)
-    return round(min(1.0, max(s, SIS_ALT)), 2) if s > 0 else 0.0
+    return round(min(1.0, max(s, SIS_ALT)), 2) if s > 0 and SIS_DESTEK else 0.0  # Cinematic Haze 20.2 ile geldi: eski Resolve'da hep 0
 
 
 def sis_guc_deger(d):
@@ -2146,7 +2151,7 @@ def arac_yaz(item, deger):
             X.sis_ekle(kaynak[0], kaynak[0], yeni[X.SIS]["guc"])  # Sis ilk kez açılıyor: 13 SİS node'u eklenir
         dolu = X.degistir(kaynak[0], os.path.join(d, "yeni.drx"), yeni)
         stab_kalkan(item)
-        if not item.GetNodeGraph(1).ApplyGradeFromDRX(os.path.join(d, "yeni.drx"), 0):
+        if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(os.path.join(d, "yeni.drx")), 0):
             return False
         if X.HALATION in yeni:
             halation_ac(item, {"ac": False})
@@ -2213,7 +2218,7 @@ def agac(item, g=None, deger=None):
         if not s:
             return None  # şablon yok: tek node moduna düşülür
         stab_kalkan(item)
-        if not g.ApplyGradeFromDRX(s, 0):
+        if not g.ApplyGradeFromDRX(X.uyumlu(s), 0):
             log("Şablon uygulanamadı.")
             return None
         g2 = item.GetNodeGraph(1)
@@ -2406,7 +2411,7 @@ def orijinale_don(ev=None):
     if meta.get("neden") in ("sicaklik", "isik", "lut") and not meta.get("klip") and "node" not in meta:
         tamam = item.GetNodeGraph(1).ResetAllGrades()
     else:
-        tamam = item.GetNodeGraph(1).ApplyGradeFromDRX(orj[0], 0)
+        tamam = item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(orj[0]), 0)
     if not tamam:
         log("Orijinal uygulanamadı (Resolve Color sayfasında mı?).")
         return
@@ -2441,7 +2446,7 @@ def geri_al(ev=None):
     ileri_ok = yedek_al(item, "ileri", hedef=ileri_klasoru(item))  # şimdiki hal: '↷ İleri al' buraya döner
     DURUM.setdefault("yedeklenen", set()).discard(klip_kimlik(item))  # sonraki anlık değişiklik yeni yedek alsın (ileri yığınını da temizler)
     stab_kalkan(item)
-    if not item.GetNodeGraph(1).ApplyGradeFromDRX(son, 0):
+    if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(son), 0):
         log("Yedek uygulanamadı (Resolve Color sayfasında mı?).")
         return
     try:
@@ -2480,7 +2485,7 @@ def ileri_al(ev=None):
     r = liste[-1]
     yedek_al(item, "ileri_al")  # şimdiki hal: '↶ Geri al' tekrar buraya döner
     stab_kalkan(item)
-    if not item.GetNodeGraph(1).ApplyGradeFromDRX(r, 0):
+    if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(r), 0):
         log("İleri alınacak hal uygulanamadı (Resolve Color sayfasında mı?).")
         return
     try:
@@ -3887,7 +3892,7 @@ def renk_drx(item, fn):
         fn(kaynak, hedef)
         nabiz()
         stab_kalkan(item)
-        return bool(item.GetNodeGraph(1).ApplyGradeFromDRX(hedef, 0))
+        return bool(item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(hedef), 0))
     finally:
         if still:
             if album.DeleteStills([still]):
@@ -5707,7 +5712,7 @@ def temiz_referans_esle(it, ref, sablon, surum):
         g = yeni_agac(it) if g else None
         if not g:
             g = it.GetNodeGraph(1)
-            if not g or not g.ApplyGradeFromDRX(sablon, 0):
+            if not g or not g.ApplyGradeFromDRX(X.uyumlu(sablon), 0):
                 return "temiz node şablonu uygulanamadı"
             g = it.GetNodeGraph(1)
             if not g or g.GetNumNodes() != 9 or any(g.GetLUT(i) or g.GetToolsInNode(i) for i in range(1, 10)):
@@ -5954,7 +5959,7 @@ def galeri_kur(ev=None):
         except Exception:
             pass
     gal.SetCurrentStillAlbum(eski or album)
-    if not item.GetNodeGraph(1).ApplyGradeFromDRX(yedek_png, 0):
+    if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(yedek_png), 0):
         log("Gallery still'leri oluşturuldu. Kaynak grade yedeği yeniden yüklenemedi.")
         return
     unut(item)
@@ -10899,6 +10904,12 @@ bagla("galeri_ac", "Clicked", galeri_ac)
 bagla("canli", "Clicked", canli_degisti)
 for s_ in SL:
     bagla(s_[0], "ValueChanged", ui_to_p)
+if not SIS_DESTEK:  # Cinematic Haze bu Resolve'da yok (20.2'de geldi): kaydırıcı kapalı kalır
+    try:
+        I["s_sis"].Enabled = False
+        I["s_sis"].ToolTip = "Sis (Cinematic Haze) için Resolve 20.2 ya da daha yenisi gerekir."
+    except Exception:
+        pass
 try:
     disp.On.Timeout = zamanlayici
 except Exception:
@@ -11112,6 +11123,10 @@ else:
     I["durum"].Text = "Bu Resolve sürümünde zamanlayıcı yok: klip değişince Yenile'ye, ayar değişince 'Rengi oluştur'a bas."
 if not sablon_yolu():
     log("PNG eşli bir şablon bulunmadı. Stil tek node'a uygulanır. Açık node ağacı için Gelişmiş ▸ '9 node şablonunu kaydet'.")
+if X.eski_mi():
+    log(f"Resolve {'.'.join(str(x) for x in (RESOLVE_SURUM or ())[:3])} algılandı. Panel Resolve 21.1'de geliştirildi; 20 için uyum modu açık: .drx kayıtları bu sürümün biçiminde yazılır"
+        + ("." if SIS_DESTEK else " ve Sis kapalı (Cinematic Haze 20.2 ile geldi).")
+        + " Resolve 20'de henüz gerçek denemesi yok: ilk kullanımda kopya timeline'da dene.")
 _baslangic = pencere_oku()
 _basla_kucuk = win7 is not None and _baslangic.get("kucuk", False)  # paket: ilk açılışta tam pencere (Geliştir görünsün), sonra son hal
 if _baslangic.get("kenar") in ("sag", "sol"):

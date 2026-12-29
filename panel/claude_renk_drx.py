@@ -5,11 +5,14 @@ alanı 0x81 + zstd ile sıkıştırılmış protobuf'tur. Biçim belgeli değild
 etkisi Resolve'da ölçüldü. Bilinmeyen alanlara dokunulmaz, oldukları gibi geri yazılır."""
 import binascii
 import ctypes
+import ctypes.util
+import hashlib
 import math
 import os
 import re
 import struct
 import sys
+import tempfile
 
 SIS = "13 SİS"  # Cinematic Haze (derinlik haritalı sis): 11'den sonra, çıkışın önünde; yalnız Sis ilk açıldığında eklenir (sis_ekle), varsayılan kapalı
 SIS_FX = "cinematichaze"  # Resolve'un kendi dosyasından: com.blackmagicdesign.resolvefx.cinematichaze (22 Aralık, Resolve 21.1 Resolve ikilisi)
@@ -47,6 +50,17 @@ GORUNMEZ = "\u200b\u200c"  # node adının sonuna yazılan işaret: ekranda gör
 
 # ------------------------------------------------------------------ zstd (Resolve'un kendi kitaplığı)
 
+def _zstd_hazirla(z):
+    boy, veri = ctypes.c_size_t, ctypes.c_char_p
+    z.ZSTD_getFrameContentSize.restype = ctypes.c_ulonglong
+    z.ZSTD_getFrameContentSize.argtypes = [veri, boy]
+    z.ZSTD_decompress.restype = z.ZSTD_compress.restype = z.ZSTD_compressBound.restype = boy
+    z.ZSTD_decompress.argtypes = [ctypes.c_void_p, boy, veri, boy]
+    z.ZSTD_compress.argtypes = [ctypes.c_void_p, boy, veri, boy, ctypes.c_int]
+    z.ZSTD_compressBound.argtypes = [boy]
+    return z
+
+
 def _kitaplik():
     aday = ["/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/libzstd.1.dylib",
             "/opt/resolve/libs/libzstd.so.1", r"C:\Program Files\Blackmagic Design\DaVinci Resolve\libzstd.dll",
@@ -54,15 +68,15 @@ def _kitaplik():
     for yol in aday:
         if os.path.exists(yol):
             try:
-                z = ctypes.CDLL(yol)
-                boy, veri = ctypes.c_size_t, ctypes.c_char_p
-                z.ZSTD_getFrameContentSize.restype = ctypes.c_ulonglong
-                z.ZSTD_getFrameContentSize.argtypes = [veri, boy]
-                z.ZSTD_decompress.restype = z.ZSTD_compress.restype = z.ZSTD_compressBound.restype = boy
-                z.ZSTD_decompress.argtypes = [ctypes.c_void_p, boy, veri, boy]
-                z.ZSTD_compress.argtypes = [ctypes.c_void_p, boy, veri, boy, ctypes.c_int]
-                z.ZSTD_compressBound.argtypes = [boy]
-                return z
+                return _zstd_hazirla(ctypes.CDLL(yol))
+            except (OSError, AttributeError):
+                continue
+    # Yedek (29 Aralık, Resolve 20 uyumu): Resolve'un kendi kitaplığı o sürümde bu yolda değilse sistemin zstd'si (aynı biçim). macOS'ta
+    # /usr/lib/libzstd.1.dylib paylaşımlı önbellekte durur: dosya olarak görünmez ama CDLL açar, bu yüzden bu yollar varlık denetimi yapılmadan doğrudan denenir.
+    for yol in ["/usr/lib/libzstd.1.dylib", "/opt/homebrew/lib/libzstd.dylib", "/usr/local/lib/libzstd.dylib", ctypes.util.find_library("zstd")]:
+        if yol:
+            try:
+                return _zstd_hazirla(ctypes.CDLL(yol))
             except (OSError, AttributeError):
                 continue
     return None
@@ -366,6 +380,129 @@ def gren(guc):
                           "saturation": 0.0, "Opacity": gren_opaklik(guc)}, "3.2", None)
 
 
+# ------------------------------------------------------------------ Resolve sürümü uyumu (29 Aralık 2026)
+# 85 Color Lab Resolve 21.1'de ölçülüp geliştirildi. 20.x'e inildiğinde .drx kayıtlarının (üçüncü taraf, gerçek 20.x ve 21.x dosyalarından
+# sayıldı: 44 + 31 dosya) şu farkları var; bunlar burada karşılanır. Çalışan sürüm bilinmiyorsa ya da 21+ ise HİÇBİR şey değişmez.
+#   1) Başlık: <!--DbAppVer="21.1.0.0017" DbPrjVer="17"-->. DbPrjVer: 19.x=14, 20.x=15, 21.x=17. 20'nin daha yeni bir kaydı kabul edeceği belli
+#      değil; 20'de yazılan kayıt çalışan sürümün başlığını taşır.
+#   2) Gövde: 21.x kayıtlarının ikisinde de (klip ve track gövdesi) 3. alanın içinde 15. alan (36 bayt, birim 3x3 matris) var; 20.x kayıtlarının
+#      hiçbirinde yok. 21'e özgü bu alanlar (3/15, 3/23, düğümde 15) 20 için yazılmaz.
+#   3) ResolveFX: Cinematic Haze 20.2 ile geldi (20.0 ve 20.1'de efekt yok); CST efektinin sürüm dizesi 20.1.1 kayıtlarında "1.3", 20.2.2'den sonra
+#      "1.4": çalışan sürümün yazdığı dize yazılır.
+# GERÇEK RESOLVE 20.x'TE DENENMEDİ: Resolve'suz taklit testle (testler/test_uyum20.py) ve gerçek kayıtlarla karşılaştırıldı.
+HEDEF = [None]            # çalışan Resolve'un sürüm sayıları (büyük, küçük, yama, yapı); None = bilinmiyor ya da 21+ gibi davran
+DB_SURUM = {19: 14, 20: 15}   # .drx başlığındaki DbPrjVer
+YENI_ALANLAR = {3: (15, 23), 7: (15,)}   # 21'e özgü alanlar: {üst alan: (silinecek alt alanlar)} (gövdenin 1. alanının içinde)
+SIS_ILK = (20, 2)         # Cinematic Haze'in geldiği sürüm
+CST_YENI = (20, 2)        # CST efektinin "1.4" olduğu ilk sürüm (öncesi "1.3")
+
+
+def hedef_ayarla(surum):
+    """resolve.GetVersion() sonucunu (liste ya da '20.0.0.49' dizesi) alır; anlaşılmazsa None. Dönen: kaydedilen sürüm sayıları ya da None."""
+    try:
+        if isinstance(surum, str):
+            sayilar = [int(x) for x in re.findall(r"\d+", surum)[:4]]
+        else:
+            sayilar = [int(x) for x in list(surum)[:4]]
+        HEDEF[0] = tuple(sayilar) if len(sayilar) >= 2 and sayilar[0] >= 1 else None
+    except (TypeError, ValueError):
+        HEDEF[0] = None
+    return HEDEF[0]
+
+
+def eski_mi():
+    """Çalışan Resolve 21'den eski mi? (Bilinmiyorsa False: 21 gibi davranılır.)"""
+    h = HEDEF[0]
+    return bool(h) and h[0] < 21
+
+
+def sis_destek():
+    """Cinematic Haze (13 SİS) bu Resolve'da var mı? Bilinmiyorsa True."""
+    h = HEDEF[0]
+    return not h or tuple(h[:2]) >= SIS_ILK
+
+
+def _cst_surum():
+    h = HEDEF[0]
+    return "1.3" if h and tuple(h[:2]) < CST_YENI else "1.4"
+
+
+def _baslik(metin):
+    h = HEDEF[0]
+    if not h or h[0] >= 21 or h[0] not in DB_SURUM:
+        return metin
+    yeni = '<!--DbAppVer="%d.%d.%d.%04d" DbPrjVer="%d"-->' % (h[0], h[1], h[2] if len(h) > 2 else 0, h[3] if len(h) > 3 else 0, DB_SURUM[h[0]])
+    return re.sub(r'<!--DbAppVer="[\d.]+" DbPrjVer="\d+"-->', lambda _: yeni, metin, count=1)
+
+
+def _eskiye_cevir(ust):
+    """Gövdenin üst alanlarından (1. alan = klip/track bilgisi) 21'e özgü alanları atar. Gerisi bayt bayt aynı kalır."""
+    cikti = []
+    for f, w, v in ust:
+        if f == 1 and w == 2:
+            ic = []
+            for x, y, z in coz(v):
+                if x in YENI_ALANLAR and y == 2:
+                    z = yaz([(a, b, c) for a, b, c in coz(z) if a not in YENI_ALANLAR[x]])
+                ic.append((x, y, z))
+            v = yaz(ic)
+        cikti.append((f, w, v))
+    return cikti
+
+
+def _metni_eskiye(metin):
+    """Yazılacak .drx metnini çalışan Resolve 21'den eskiyse onun biçimine çevirir (başlık + iki gövde). Aksi halde metin aynen döner.
+    Çevrilemeyen gövdeye dokunulmaz (kayıt Resolve'dan çıktığı gibi kalır)."""
+    h = HEDEF[0]
+    if not h or h[0] >= 21 or _Z is None:
+        return metin
+
+    def govde(m):
+        try:
+            ham = binascii.unhexlify(m.group(1))
+            if ham[:1] != b"\x81":
+                return m.group(0)
+            return "<Body>" + _kapa(yaz(_eskiye_cevir(coz(_ac(ham))))).hex() + "</Body>"
+        except (ValueError, IndexError, binascii.Error):
+            return m.group(0)
+    return _baslik(re.sub(r"<Body>([0-9a-fA-F]+)</Body>", govde, metin))
+
+
+def uyumlu(yol):
+    """ApplyGradeFromDRX'e verilecek yol: .drx ya da yanında .drx olan .png. Çalışan Resolve 21'den eskiyse ve dosya daha yeni bir Resolve'dan
+    çıkmışsa (başlıktaki DbPrjVer büyük), uyumlu bir kopya üretip onun yolunu döndürür; başka her durumda yolu aynen döndürür. Hata olursa da aynen."""
+    try:
+        h = HEDEF[0]
+        if not yol or not h or h[0] >= 21 or h[0] not in DB_SURUM or _Z is None:
+            return yol
+        kok, uz = os.path.splitext(yol)
+        drx = kok + ".drx" if uz.lower() != ".drx" else yol
+        if not os.path.isfile(drx):
+            return yol
+        with open(drx, encoding="utf-8") as fh:
+            metin = fh.read()
+        m = re.search(r'<!--DbAppVer="[\d.]+" DbPrjVer="(\d+)"-->', metin)
+        if not m or int(m.group(1)) <= DB_SURUM[h[0]]:
+            return yol
+        st = os.stat(drx)
+        anahtar = hashlib.sha1(f"{os.path.abspath(drx)}|{st.st_mtime_ns}|{st.st_size}|{h[0]}".encode()).hexdigest()[:16]
+        klasor = os.path.join(tempfile.gettempdir(), "85_color_lab_uyum", anahtar)
+        os.makedirs(klasor, exist_ok=True)
+        hedef = os.path.join(klasor, os.path.basename(drx))
+        yeni = _metni_eskiye(metin)
+        if yeni == metin:
+            return yol
+        with open(hedef, "w", encoding="utf-8") as fh:
+            fh.write(yeni)
+        if uz.lower() == ".png":
+            import shutil
+            shutil.copyfile(yol, os.path.join(klasor, os.path.basename(yol)))
+            return os.path.join(klasor, os.path.basename(yol))
+        return hedef
+    except (OSError, ValueError, IndexError):
+        return yol
+
+
 # ------------------------------------------------------------------ dosya
 
 def _oku(yol):
@@ -379,7 +516,7 @@ def _oku(yol):
 
 def _kaydet(metin, a, b, ust, yol):
     with open(yol, "w", encoding="utf-8") as fh:
-        fh.write(metin[:a] + _kapa(yaz(ust)).hex() + metin[b:])
+        fh.write(_metni_eskiye(metin[:a] + _kapa(yaz(ust)).hex() + metin[b:]))  # 21+ ya da bilinmiyorsa metin aynen yazılır
 
 
 def nodelar(yol):
@@ -441,7 +578,7 @@ def degistir(kaynak, hedef, degerler):
         if "arac" in d:
             N, eski = d["arac"], _fx_adi(fx)
             if eski in (None, CST):
-                fx = _fx_koy(fx, _fx(CST, N["cst"], _al(n, 2), "1.4") if N.get("cst") else [])
+                fx = _fx_koy(fx, _fx(CST, N["cst"], _al(n, 2), _cst_surum()) if N.get("cst") else [])
             elif N.get("cst"):
                 dolu.append(ad)
                 N = {}
@@ -630,6 +767,8 @@ def sis_var(yol):
 def sis_ekle(kaynak, hedef, guc=0.5):
     """Ağacın çıkışının hemen önüne 13 SİS'i (Cinematic Haze) ekler; öbür node'lara dokunulmaz. Zaten varsa hiçbir şey yapmaz. Yalnız Sis ilk
     açıldığında çağrılır: sis hiç kullanılmayan klibin ağacında bu node yoktur. Node açık gelir: çağıran SetNodeEnabled ile durumunu ayarlar."""
+    if not sis_destek():
+        return False  # Cinematic Haze 20.2 ile geldi; eski Resolve'da efekt yok, node eklenmez
     metin, a, b, ust = _oku(kaynak)
     ag = coz(_al(ust, 1))
     D = [coz(v) for f, _, v in ag if f == 7]
