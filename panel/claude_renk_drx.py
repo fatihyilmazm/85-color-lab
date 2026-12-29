@@ -61,14 +61,20 @@ def _zstd_hazirla(z):
     return z
 
 
+ZSTD_YOL = ""  # yüklenen zstd kitaplığının yolu (tanı için)
+
+
 def _kitaplik():
+    global ZSTD_YOL
     aday = ["/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/libzstd.1.dylib",
             "/opt/resolve/libs/libzstd.so.1", r"C:\Program Files\Blackmagic Design\DaVinci Resolve\libzstd.dll",
             r"C:\Program Files\Blackmagic Design\DaVinci Resolve\zstd.dll"]
     for yol in aday:
         if os.path.exists(yol):
             try:
-                return _zstd_hazirla(ctypes.CDLL(yol))
+                z = _zstd_hazirla(ctypes.CDLL(yol))
+                ZSTD_YOL = yol
+                return z
             except (OSError, AttributeError):
                 continue
     # Yedek (29 Aralık, Resolve 20 uyumu): Resolve'un kendi kitaplığı o sürümde bu yolda değilse sistemin zstd'si (aynı biçim). macOS'ta
@@ -76,7 +82,9 @@ def _kitaplik():
     for yol in ["/usr/lib/libzstd.1.dylib", "/opt/homebrew/lib/libzstd.dylib", "/usr/local/lib/libzstd.dylib", ctypes.util.find_library("zstd")]:
         if yol:
             try:
-                return _zstd_hazirla(ctypes.CDLL(yol))
+                z = _zstd_hazirla(ctypes.CDLL(yol))
+                ZSTD_YOL = yol
+                return z
             except (OSError, AttributeError):
                 continue
     return None

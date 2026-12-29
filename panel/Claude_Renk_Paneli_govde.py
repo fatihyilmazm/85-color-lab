@@ -1755,9 +1755,13 @@ def yeni_agac(item, deger=None):
                     X.sis_ekle(yol, yol, deger[X.SIS]["guc"])  # Sis açıksa yeni ağaca da konur
         stab_kalkan(item)
         if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(os.path.splitext(kendi[-1])[0] + ".drx" if kendi else yol), 0):
+            log("Gerçek araçlı ağaç: Resolve .drx'i uygulamadı (ApplyGradeFromDRX False" + (f", Resolve {'.'.join(str(x) for x in (RESOLVE_SURUM or ())[:3])}" if RESOLVE_SURUM else "")
+                + "); LUT'lu eski ağaç kullanılıyor (09 KORUMA'lı).")
             return None
         g = item.GetNodeGraph(1)
         if not gercek(g):
+            ad_ = [g.GetNodeLabel(i + 1) for i in range(min(4, g.GetNumNodes()))] if g else []
+            log(f"Gerçek araçlı ağaç: .drx uygulandı ama node adları beklenenle uyuşmuyor (node sayısı {g.GetNumNodes() if g else 0}, ilk adlar {ad_}); LUT'lu eski ağaç kullanılıyor.")
             return None
         halation_ac(item, {"ac": False})  # Halation kaldırıldı: varsa kapalı kalır
         glow_ac(item, (deger or {}).get(X.AGAC[8]))  # 09 GLOW: Glow kaydırıcısı 0 ise kapalı gelir
@@ -11176,6 +11180,10 @@ else:
     I["durum"].Text = "Bu Resolve sürümünde zamanlayıcı yok: klip değişince Yenile'ye, ayar değişince 'Rengi oluştur'a bas."
 if not sablon_yolu():
     log("PNG eşli bir şablon bulunmadı. Stil tek node'a uygulanır. Açık node ağacı için Gelişmiş ▸ '9 node şablonunu kaydet'.")
+if not X.var():
+    log("Gerçek araçlı ağaç KAPALI: .drx için zstd kitaplığı bulunamadı. Klipler eski LUT'lu ağaçla (09 KORUMA'lı) kurulur; Resolve'un kendi zstd'si ya da sistemin zstd'si gerekir.")
+elif X.eski_mi():
+    log(f"Gerçek araçlı ağaç hazır (zstd: {X.ZSTD_YOL}).")
 if X.eski_mi():
     log(f"Resolve {'.'.join(str(x) for x in (RESOLVE_SURUM or ())[:3])} algılandı. Panel Resolve 21.1'de geliştirildi; 20 için uyum modu açık: .drx kayıtları bu sürümün biçiminde yazılır"
         + ("." if SIS_DESTEK else " ve Sis kapalı (Cinematic Haze 20.2 ile geldi).")
