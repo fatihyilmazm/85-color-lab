@@ -262,8 +262,10 @@ if resolve is None:
         pass
     raise RuntimeError(_m)
 try:  # Resolve sürümü (29 Aralık): 20.x için .drx biçimi, Sis (20.2+) ve CST sürüm dizesi uyarlanır. 21+ ya da bilinmiyorsa hiçbir şey değişmez.
-    RESOLVE_SURUM = X.hedef_ayarla(resolve.GetVersion())
+    RESOLVE_SURUM_HAM = resolve.GetVersion()
+    RESOLVE_SURUM = X.hedef_ayarla(RESOLVE_SURUM_HAM)
 except Exception:
+    RESOLVE_SURUM_HAM = None
     RESOLVE_SURUM = X.hedef_ayarla(None)
 SIS_DESTEK = X.sis_destek()
 fu = resolve.Fusion()
@@ -470,7 +472,9 @@ def dji_lut(item=None):
 
 
 def dji_yerlesik(anahtar):
-    """Paketle gelen araç değerlerinden o modelin D-Log M → Rec.709 dönüşümünü .cube olarak yazar (bir kez); yolu döner, olmazsa None."""
+    """Paketle gelen araç değerlerinden o modelin D-Log M → Rec.709 dönüşümünü .cube olarak yazar (bir kez); yolu döner, olmazsa None.
+    Dosya Resolve'un LUT klasörüne (LUT/Claude/DJI_yerlesik) yazılır: eski LUT'lu ağaçta node'a SetLUT ile konur ve Resolve kendi LUT
+    klasörü dışındaki dosyayı node'a koymayabilir (30 Aralık: Resolve 20 beta'da KIT içindeki dosya konamadı). Orası yazılamazsa KIT'e."""
     ad = DJI_YERLESIK.get(anahtar)
     if not ad:
         return None
@@ -478,19 +482,28 @@ def dji_yerlesik(anahtar):
     k_ = DURUM["lut_arac"].get(yerlesik_ad(ad))
     if not k_:
         return None
-    yol = os.path.join(KIT, "DJI_yerlesik", yerlesik_ad(ad))
-    if not os.path.exists(yol):
+    hata = None
+    for kok in (CL, KIT):
+        yol = os.path.join(kok, "DJI_yerlesik", yerlesik_ad(ad))
+        if os.path.exists(yol):
+            return yol
         try:
+            os.makedirs(os.path.dirname(yol), exist_ok=True)
             gecici = yol + ".yeni"
             M.yaz_3d(gecici, M.arac_fn(M.dji_araclari(k_["deger"])), 33, "85 Color Lab yerlesik: " + ad[:-5])
             os.replace(gecici, yol)
-        except Exception as e:
             try:
-                log(f"DJI yerleşik dönüşüm yazılamadı: {e}")
+                ctx()[0].RefreshLUTList()  # Resolve yeni dosyayı tanısın
             except Exception:
                 pass
-            return None
-    return yol
+            return yol
+        except Exception as e:
+            hata = e
+    try:
+        log(f"DJI yerleşik dönüşüm yazılamadı: {hata}")
+    except Exception:
+        pass
+    return None
 
 
 def dji_lut_yedek(model, adaylar):
@@ -1478,10 +1491,27 @@ class ArkaIs:
             return sonuc
 
 
+def gunluk_dosyaya(msg):
+    """Günlük kutusundakinin kopyası: KIT/panel_gunlugu.txt (son ~100 KB). Sorun olunca dosya gönderilir; kutudan kopyalamak gerekmez."""
+    try:
+        yol = os.path.join(KIT, "panel_gunlugu.txt")
+        if os.path.exists(yol) and os.path.getsize(yol) > 300000:
+            with open(yol, "rb") as fh:
+                fh.seek(-100000, 2)
+                son = fh.read()
+            with open(yol, "wb") as fh:
+                fh.write(son)
+        with open(yol, "a", encoding="utf-8") as fh:
+            fh.write(time.strftime("%H:%M:%S ") + str(msg) + "\n")
+    except Exception:
+        pass
+
+
 def log(msg):
     if getattr(ARKA_IPLIK, "arka", False):  # arka iş parçacığı arayüze dokunmaz; ana iş parçacığı ArkaIs.bekle'de yazar
         BEKLEYEN_LOG.append(msg)
         return
+    gunluk_dosyaya(msg)
     I["log"].PlainText = (I["log"].PlainText + "\n" if I["log"].PlainText else "") + msg
     ilk = str(msg).strip().split("\n")[0]
     if ilk:
@@ -1754,7 +1784,7 @@ def yeni_agac(item, deger=None):
                 if not nodlar and sis_guc_deger(deger.get(X.SIS)) > 0:
                     X.sis_ekle(yol, yol, deger[X.SIS]["guc"])  # Sis açıksa yeni ağaca da konur
         stab_kalkan(item)
-        if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(os.path.splitext(kendi[-1])[0] + ".drx" if kendi else yol), 0):
+        if not X.drx_uygula(item.GetNodeGraph(1), os.path.splitext(kendi[-1])[0] + ".drx" if kendi else yol, 0, log):
             log("Gerçek araçlı ağaç: Resolve .drx'i uygulamadı (ApplyGradeFromDRX False" + (f", Resolve {'.'.join(str(x) for x in (RESOLVE_SURUM or ())[:3])}" if RESOLVE_SURUM else "")
                 + "); LUT'lu eski ağaç kullanılıyor (09 KORUMA'lı).")
             return None
@@ -2188,6 +2218,7 @@ def arac_yaz(item, deger):
         return True
     proj, tl = ctx()
     if klip_kimlik(tl.GetCurrentVideoItem()) != kid:
+        log("Araç değerleri yazılamadı: oynatma kafası klibin üstünden ayrılmış.")
         return False
     d = tempfile.mkdtemp(prefix="claude_renk_")
     album = proj.GetGallery().GetCurrentStillAlbum()
@@ -2197,9 +2228,11 @@ def arac_yaz(item, deger):
         dpx_once = galeri_dpx_liste()
         still = tl.GrabStill()
         if not still or not album.ExportStills([still], d, "renk", "drx"):
+            log(f"Araç değerleri yazılamadı: Galeri'ye kare alınamadı ya da .drx dışa aktarılamadı (GrabStill {'tamam' if still else 'boş döndü'}).")
             return False
         kaynak = glob.glob(os.path.join(d, "*.drx"))
         if not kaynak:
+            log("Araç değerleri yazılamadı: dışa aktarılan klasörde .drx yok.")
             return False
         nabiz()
         if X.HALATION in yeni and not X.halation_var(kaynak[0]):
@@ -2208,7 +2241,9 @@ def arac_yaz(item, deger):
             X.sis_ekle(kaynak[0], kaynak[0], yeni[X.SIS]["guc"])  # Sis ilk kez açılıyor: 13 SİS node'u eklenir
         dolu = X.degistir(kaynak[0], os.path.join(d, "yeni.drx"), yeni)
         stab_kalkan(item)
-        if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(os.path.join(d, "yeni.drx")), 0):
+        if not X.drx_uygula(item.GetNodeGraph(1), os.path.join(d, "yeni.drx"), 0, log):
+            log("Araç değerleri yazılamadı: Resolve değiştirilmiş .drx'i uygulamadı (ApplyGradeFromDRX False"
+                + (f", Resolve {'.'.join(str(x) for x in (RESOLVE_SURUM or ()))}" if RESOLVE_SURUM else "") + ").")
             return False
         if X.HALATION in yeni:
             halation_ac(item, {"ac": False})
@@ -2216,6 +2251,7 @@ def arac_yaz(item, deger):
         if X.SIS in yeni:
             sis_ac(item, deger[X.SIS])  # sis açık/kapalı: Parade yeniden sabitlenmez (ölçüm sissiz alınır)
         if not arac_lutlari(item, {ad: deger[ad] for ad in yeni}, dolu):
+            log("Araç değerleri yazılamadı: node'a LUT konamadı (üstteki satıra bak).")
             return False
         yazili.update(kod)
         if glow_degisti:  # Glow açıldı ya da kapandı: görüntü değişti, Parade'in 1–1022 sabitlemesi yenilenir
@@ -2275,7 +2311,7 @@ def agac(item, g=None, deger=None):
         if not s:
             return None  # şablon yok: tek node moduna düşülür
         stab_kalkan(item)
-        if not g.ApplyGradeFromDRX(X.uyumlu(s), 0):
+        if not X.drx_uygula(g, s, 0, log):
             log("Şablon uygulanamadı.")
             return None
         g2 = item.GetNodeGraph(1)
@@ -2468,7 +2504,7 @@ def orijinale_don(ev=None):
     if meta.get("neden") in ("sicaklik", "isik", "lut") and not meta.get("klip") and "node" not in meta:
         tamam = item.GetNodeGraph(1).ResetAllGrades()
     else:
-        tamam = item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(orj[0]), 0)
+        tamam = X.drx_uygula(item.GetNodeGraph(1), orj[0], 0, log)
     if not tamam:
         log("Orijinal uygulanamadı (Resolve Color sayfasında mı?).")
         return
@@ -2503,7 +2539,7 @@ def geri_al(ev=None):
     ileri_ok = yedek_al(item, "ileri", hedef=ileri_klasoru(item))  # şimdiki hal: '↷ İleri al' buraya döner
     DURUM.setdefault("yedeklenen", set()).discard(klip_kimlik(item))  # sonraki anlık değişiklik yeni yedek alsın (ileri yığınını da temizler)
     stab_kalkan(item)
-    if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(son), 0):
+    if not X.drx_uygula(item.GetNodeGraph(1), son, 0, log):
         log("Yedek uygulanamadı (Resolve Color sayfasında mı?).")
         return
     try:
@@ -2542,7 +2578,7 @@ def ileri_al(ev=None):
     r = liste[-1]
     yedek_al(item, "ileri_al")  # şimdiki hal: '↶ Geri al' tekrar buraya döner
     stab_kalkan(item)
-    if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(r), 0):
+    if not X.drx_uygula(item.GetNodeGraph(1), r, 0, log):
         log("İleri alınacak hal uygulanamadı (Resolve Color sayfasında mı?).")
         return
     try:
@@ -2581,6 +2617,16 @@ def yedekleri_goster():
         log(f"  {os.path.basename(f)}: {st}")
 
 
+def look_red(neden):
+    """klibe_uygula'nın False döndüğü yerlerde nedeni söyler: günlüğe yazılır, 'Rengi oluştur' durum satırına da girer (kur)."""
+    DURUM["look_neden"] = neden
+    try:
+        log("Look yazılamadı: " + neden)
+    except Exception:
+        pass
+    return False
+
+
 def klibe_uygula(item=None, stil_i=None, P=None, kamera=None, sessiz=False, E=None, canli=False, mevcut_agac=None,
                  yedekli=False, olcum=True):
     """Look katmanını (05–08) ve panel kaydırıcılarını (03) yazar. 02 DENGE'ye ve son node'a dokunmaz:
@@ -2596,8 +2642,7 @@ def klibe_uygula(item=None, stil_i=None, P=None, kamera=None, sessiz=False, E=No
     k = I["kamera"].CurrentIndex if kamera is None else kamera
     dji_drt = dji_lut(item) if k == K_DLOGM else None
     if k == K_DLOGM and not dji_drt:
-        log("DJI modeline uygun D-Log M → Rec.709 LUT’u bulunamadı.")
-        return False
+        return look_red("DJI modeline uygun D-Log M → Rec.709 LUT’u bulunamadı.")
     klip_agaci = mevcut_agac if mevcut_agac is not None else item.GetNodeGraph(1)
     if not klip_agaci or klip_agaci.GetNumNodes() < 1:
         log("Bu klipte node yok. Color sayfasında Option+S ile bir seri node ekleyip stili seç.")
@@ -2634,7 +2679,7 @@ def klibe_uygula(item=None, stil_i=None, P=None, kamera=None, sessiz=False, E=No
     lut_imza = json.dumps([stil_imza, PL, k, w, d, dji_drt, cikis, nr, gamut], sort_keys=True)
     cdl = M.cdl_hesapla(P, "ekran" if k == K_REC709 else "log")
     if P.get("cdl_mod", 1) and not cdl_yaz(item, 3, cdl):
-        return False
+        return look_red("03 ELLE node'una CDL yazılamadı")
     if DURUM["lut_imza"].get(kid) == lut_imza:
         hafiza_yaz(item, E, P, k)
         DURUM["uygulanan"][kid] = imza()
@@ -2644,7 +2689,7 @@ def klibe_uygula(item=None, stil_i=None, P=None, kamera=None, sessiz=False, E=No
     cevrildi = gercek(g) and bool(g.GetLUT(son_node(g)))  # önceki sürümün LUT'lu node'ları araçlara dönüyor
     if gercek(g):
         if not arac_yaz(item, arac_degerleri(item, E, PL, k, w, d, nr, cikis, gamut)):
-            return False
+            return look_red("araç değerleri .drx ile yazılamadı (üstteki satırlara bak)")
         g = item.GetNodeGraph(1)
         for i in (x_ for x_ in (1, 4, 5, 6, 7) if x_ <= g.GetNumNodes()):  # 08–11'i onuncu_node açar (kısa tarzda olmayan node'a dokunulmaz)
             g.SetNodeEnabled(i, i != 4 or k != K_REC709)
@@ -2654,15 +2699,20 @@ def klibe_uygula(item=None, stil_i=None, P=None, kamera=None, sessiz=False, E=No
         drt = donusum_lut(X.AGAC[3], k, w, d) if log_kamera(k) else dji_drt
         cikis_lut(*cikis[2:])  # dosyaların hepsi önce yazılsın ki LUT listesi en çok bir kez yenilensin
         for node, yol in ((1, cst), (4, drt)):
-            if not g.SetNodeEnabled(node, bool(yol)) or (yol and not lut_koy(g, node, yol)):
-                return False
+            ad_ = f"{node:02d} {'CST IN' if node == 1 else 'DRT'}"
+            if not g.SetNodeEnabled(node, bool(yol)):
+                return look_red(f"{ad_} node'u açılıp kapatılamadı (SetNodeEnabled)")
+            if yol and not lut_koy(g, node, yol):
+                return look_red(f"{ad_}: dönüşüm LUT'u node'a konamadı ({os.path.basename(yol)})")
             if not yol and g.GetLUT(node):
                 g.SetLUT(node, "")  # şablondan ya da eski renkten kalan dönüşüm
         for i, key in zip(range(5, 9), ("05", "06", "07", "08")):
-            if not g.SetNodeEnabled(i, True) or not lut_koy(g, i, yollar[key]):
-                return False
+            if not g.SetNodeEnabled(i, True):
+                return look_red(f"{i:02d} node'u açılamadı (SetNodeEnabled)")
+            if not lut_koy(g, i, yollar[key]):
+                return look_red(f"{i:02d} look LUT'u node'a konamadı ({os.path.basename(yollar[key])})")
         if not cikis_yaz(item, g, cikis):
-            return False
+            return look_red("son node (çıkış seviyesi) yazılamadı")
     DURUM["lut_imza"][kid] = lut_imza
     onuncu_node(g, P)
     # 12 HALATION açılıp kapanınca son node yeniden ölçülür: Film Look Creator yalnız hale eklemez, filmin ton ve renk eğrisini de
@@ -2880,12 +2930,26 @@ def cikis_yaz(item, g, c, uc=(0.0, 1.0)):
 
 
 def lut_koy(g, node, yol):
-    """LUT'u node'a koyar. Resolve yeni yazılmış dosyayı tanımıyorsa listesini yeniler ve bir kez daha dener."""
+    """LUT'u node'a koyar. Resolve yeni yazılmış dosyayı tanımıyorsa listesini yeniler, kısa bekler ve bir kez daha dener; o da olmazsa LUT
+    klasörüne göre göreli yolla dener (Resolve belgesi: mutlak ya da göreli yol). Olmazsa nedeni günlüğe yazar."""
     nabiz()
     if g.SetLUT(node, yol):
         return True
     ctx()[0].RefreshLUTList()
-    return bool(g.SetLUT(node, yol))
+    dinlen(0.4)
+    if g.SetLUT(node, yol):
+        return True
+    kok = lut_koku()
+    try:
+        if os.path.commonpath([os.path.abspath(yol), kok]) == kok and g.SetLUT(node, os.path.relpath(yol, kok)):
+            return True
+    except ValueError:
+        pass
+    try:
+        log(f"LUT node {node}'e konamadı: {yol} ({'dosya var' if os.path.exists(yol) else 'DOSYA YOK'}, {os.path.getsize(yol) if os.path.exists(yol) else 0} bayt)")
+    except Exception:
+        pass
+    return False
 
 
 def nr_esigi(sigma):
@@ -3949,7 +4013,7 @@ def renk_drx(item, fn):
         fn(kaynak, hedef)
         nabiz()
         stab_kalkan(item)
-        return bool(item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(hedef), 0))
+        return bool(X.drx_uygula(item.GetNodeGraph(1), hedef, 0, log))
     finally:
         if still:
             if album.DeleteStills([still]):
@@ -4688,8 +4752,9 @@ def kur(item, E=None, P=None, k=None, ref=None, g=None, yedek=True, sessiz=False
         M.look_lutleri(os.path.join(CL, "look"), E, dict(M.p_lut(P), ten_oto=t_))
     if not cdl_yaz(item, 2, NOTR_CDL):
         return "02 DENGE yazılamadı"
+    DURUM.pop("look_neden", None)
     if not klibe_uygula(item, P=P, kamera=k, sessiz=True, E=E, mevcut_agac=g, yedekli=True, olcum=False):
-        return "look yazılamadı"
+        return "look yazılamadı" + (f" ({DURUM['look_neden']})" if DURUM.get("look_neden") else "")
     if iskelet == "kur":
         return ""
     g = item.GetNodeGraph(1)
@@ -4763,8 +4828,9 @@ def kur(item, E=None, P=None, k=None, ref=None, g=None, yedek=True, sessiz=False
         return "son ölçüm ve ten kapanışı yazılamadı"
     if poz_ is not None:
         DURUM["ilk_S"][kid].update(poz=poz_["poz"], gam=poz_["gam"])  # grup kararı pozlamanın son halini taşısın
+    DURUM.pop("look_neden", None)
     if not klibe_uygula(item, P=P, kamera=k, sessiz=True, E=E, mevcut_agac=g, yedekli=True):
-        return "look yazılamadı"
+        return "look yazılamadı" + (f" ({DURUM['look_neden']})" if DURUM.get("look_neden") else "")
     if gt and I["oto"].Checked and durdurma_istendi():
         durdur_yarim(item)
     elif gt and I["oto"].Checked:
@@ -5769,7 +5835,7 @@ def temiz_referans_esle(it, ref, sablon, surum):
         g = yeni_agac(it) if g else None
         if not g:
             g = it.GetNodeGraph(1)
-            if not g or not g.ApplyGradeFromDRX(X.uyumlu(sablon), 0):
+            if not g or not X.drx_uygula(g, sablon, 0, log):
                 return "temiz node şablonu uygulanamadı"
             g = it.GetNodeGraph(1)
             if not g or g.GetNumNodes() != 9 or any(g.GetLUT(i) or g.GetToolsInNode(i) for i in range(1, 10)):
@@ -6016,7 +6082,7 @@ def galeri_kur(ev=None):
         except Exception:
             pass
     gal.SetCurrentStillAlbum(eski or album)
-    if not item.GetNodeGraph(1).ApplyGradeFromDRX(X.uyumlu(yedek_png), 0):
+    if not X.drx_uygula(item.GetNodeGraph(1), yedek_png, 0, log):
         log("Gallery still'leri oluşturuldu. Kaynak grade yedeği yeniden yüklenemedi.")
         return
     unut(item)
@@ -11178,6 +11244,7 @@ if canli_t is not None:
     I["durum"].Text = "Anlık: klip değişince panel yenilenir, ayar değişince klibe yansır."
 else:
     I["durum"].Text = "Bu Resolve sürümünde zamanlayıcı yok: klip değişince Yenile'ye, ayar değişince 'Rengi oluştur'a bas."
+gunluk_dosyaya("=" * 6 + f" panel açıldı {time.strftime('%Y-%m-%d %H:%M:%S')} · Resolve {RESOLVE_SURUM_HAM!r} · Python {sys.version.split()[0]} · zstd {X.ZSTD_YOL or 'yok'}")
 if not sablon_yolu():
     log("PNG eşli bir şablon bulunmadı. Stil tek node'a uygulanır. Açık node ağacı için Gelişmiş ▸ '9 node şablonunu kaydet'.")
 if not X.var():

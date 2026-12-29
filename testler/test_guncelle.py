@@ -347,6 +347,47 @@ class Test(unittest.TestCase):
             G.guvenli_yol(PANEL, g)
             self.assertEqual(G._ozet(os.path.join(PANEL, *g.split("/"))), o, g)
 
+    def test_sertifikasiz_python_sistem_dosyasiyla_dogrular(self):
+        """python.org Python'u Mac'te kök sertifikasız gelir: Güncelle [SSL: CERTIFICATE_VERIFY_FAILED] veriyordu. Yedek yol doğrulamayı KAPATMAZ,
+        başka bir sertifika dosyasıyla yapar: dosya sunucuyu tanıyorsa geçer, tanımıyorsa yine hata verir."""
+        import http.server as hs, ssl as ssl_, urllib.error
+        d = tempfile.mkdtemp()
+        try:
+            cert, key = os.path.join(d, "c.pem"), os.path.join(d, "k.pem")
+            r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=127.0.0.1",
+                                "-addext", "subjectAltName=IP:127.0.0.1"], capture_output=True)
+            if r.returncode:
+                self.skipTest("openssl yok")
+
+            class H(hs.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    b = b'{"surum": "9.9.9"}'
+                    self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+                def log_message(self, *a): pass
+            sv = hs.HTTPServer(("127.0.0.1", 0), H)
+            c = ssl_.SSLContext(ssl_.PROTOCOL_TLS_SERVER); c.load_cert_chain(cert, key)
+            sv.socket = c.wrap_socket(sv.socket, server_side=True)
+            threading.Thread(target=sv.serve_forever, daemon=True).start()
+            url = f"https://127.0.0.1:{sv.server_address[1]}/g.json"
+            with mock.patch.dict(sys.modules, {"certifi": None}):
+                # 1) yedek dosya sunucuyu tanımıyor: doğrulama hâlâ açık, hata sürer
+                G._YEDEK.update(acici=None, kullan=False)
+                with mock.patch.object(G, "SERTIFIKA_ADAYLARI", [os.devnull]):
+                    with self.assertRaises(urllib.error.URLError) as e:
+                        G._json_al(url, 5)
+                    self.assertTrue(G._sertifika_hatasi(e.exception))
+                # 2) yedek dosya sunucuyu tanıyor: geçer ve bu oturumda hatırlanır
+                G._YEDEK.update(acici=None, kullan=False)
+                with mock.patch.object(G, "SERTIFIKA_ADAYLARI", [cert]):
+                    self.assertEqual(G._json_al(url, 5), {"surum": "9.9.9"})
+                    self.assertTrue(G._YEDEK["kullan"])
+                    self.assertEqual(G._json_al(url, 5), {"surum": "9.9.9"})
+            sv.shutdown()
+        finally:
+            G._YEDEK.update(acici=None, kullan=False)
+            shutil.rmtree(d, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

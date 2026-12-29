@@ -22,6 +22,8 @@ import re
 import shutil
 import threading
 import time
+import ssl
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -139,9 +141,49 @@ class _Yonlendirme(urllib.request.HTTPRedirectHandler):
 
 _ACICI = urllib.request.build_opener(_Yonlendirme)
 
+# python.org'dan kurulan Python Mac'te kök sertifikasız gelir ("Install Certificates.command" çalışmadıysa her https çağrısı
+# [SSL: CERTIFICATE_VERIFY_FAILED] verir). O durumda doğrulama KAPATILMAZ: aynı doğrulama certifi'nin ya da Mac'in kendi sertifika dosyasıyla yapılır.
+SERTIFIKA_ADAYLARI = ["/etc/ssl/cert.pem", "/private/etc/ssl/cert.pem"]
+_YEDEK = {"acici": None, "kullan": False}
+
+
+def _sertifika_hatasi(e):
+    return isinstance(e, ssl.SSLCertVerificationError) or isinstance(getattr(e, "reason", None), ssl.SSLCertVerificationError)
+
+
+def _sertifika_dosyasi():
+    adaylar = []
+    try:
+        import certifi
+        adaylar.append(certifi.where())
+    except Exception:
+        pass
+    for yol in adaylar + list(SERTIFIKA_ADAYLARI):
+        if yol and os.path.isfile(yol):
+            return yol
+    return None
+
+
+def _yedek_acici():
+    if _YEDEK["acici"] is None:
+        dosya = _sertifika_dosyasi()
+        if not dosya:
+            return None
+        _YEDEK["acici"] = urllib.request.build_opener(_Yonlendirme, urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=dosya)))
+    return _YEDEK["acici"]
+
 
 def _istek(url, zaman=10):
-    return _ACICI.open(urllib.request.Request(_adres_kontrol(url), headers={"User-Agent": "85-Color-Lab-guncelle"}), timeout=zaman)
+    def yeni():
+        return urllib.request.Request(_adres_kontrol(url), headers={"User-Agent": "85-Color-Lab-guncelle"})
+    if not _YEDEK["kullan"]:
+        try:
+            return _ACICI.open(yeni(), timeout=zaman)
+        except (urllib.error.URLError, ssl.SSLError) as e:
+            if not _sertifika_hatasi(e) or _yedek_acici() is None:
+                raise
+            _YEDEK["kullan"] = True  # bu Python'un kendi sertifikası yok: bu oturumda hep sistem dosyasıyla
+    return _yedek_acici().open(yeni(), timeout=zaman)
 
 
 def _json_al(url, zaman=10):

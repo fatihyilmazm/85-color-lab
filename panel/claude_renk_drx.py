@@ -401,6 +401,7 @@ def gren(guc):
 HEDEF = [None]            # çalışan Resolve'un sürüm sayıları (büyük, küçük, yama, yapı); None = bilinmiyor ya da 21+ gibi davran
 DB_SURUM = {19: 14, 20: 15}   # .drx başlığındaki DbPrjVer
 YENI_ALANLAR = {3: (15, 23), 7: (15,)}   # 21'e özgü alanlar: {üst alan: (silinecek alt alanlar)} (gövdenin 1. alanının içinde)
+DB_KABUL = [None]         # Resolve'un reddetmeden uyguladığı DbPrjVer (ilk başarıdan sonra); None = tablodaki
 SIS_ILK = (20, 2)         # Cinematic Haze'in geldiği sürüm
 CST_YENI = (20, 2)        # CST efektinin "1.4" olduğu ilk sürüm (öncesi "1.3")
 
@@ -435,11 +436,17 @@ def _cst_surum():
     return "1.3" if h and tuple(h[:2]) < CST_YENI else "1.4"
 
 
-def _baslik(metin):
+def _db(db=None):
+    """Yazılacak başlığın DbPrjVer'i: verilmişse o, yoksa Resolve'un onayladığı (DB_KABUL), yoksa sürüm tablosundaki."""
+    h = HEDEF[0]
+    return db or DB_KABUL[0] or (DB_SURUM.get(h[0]) if h else None)
+
+
+def _baslik(metin, db=None):
     h = HEDEF[0]
     if not h or h[0] >= 21 or h[0] not in DB_SURUM:
         return metin
-    yeni = '<!--DbAppVer="%d.%d.%d.%04d" DbPrjVer="%d"-->' % (h[0], h[1], h[2] if len(h) > 2 else 0, h[3] if len(h) > 3 else 0, DB_SURUM[h[0]])
+    yeni = '<!--DbAppVer="%d.%d.%d.%04d" DbPrjVer="%d"-->' % (h[0], h[1], h[2] if len(h) > 2 else 0, h[3] if len(h) > 3 else 0, _db(db))
     return re.sub(r'<!--DbAppVer="[\d.]+" DbPrjVer="\d+"-->', lambda _: yeni, metin, count=1)
 
 
@@ -458,7 +465,7 @@ def _eskiye_cevir(ust):
     return cikti
 
 
-def _metni_eskiye(metin):
+def _metni_eskiye(metin, db=None):
     """Yazılacak .drx metnini çalışan Resolve 21'den eskiyse onun biçimine çevirir (başlık + iki gövde). Aksi halde metin aynen döner.
     Çevrilemeyen gövdeye dokunulmaz (kayıt Resolve'dan çıktığı gibi kalır)."""
     h = HEDEF[0]
@@ -473,10 +480,10 @@ def _metni_eskiye(metin):
             return "<Body>" + _kapa(yaz(_eskiye_cevir(coz(_ac(ham))))).hex() + "</Body>"
         except (ValueError, IndexError, binascii.Error):
             return m.group(0)
-    return _baslik(re.sub(r"<Body>([0-9a-fA-F]+)</Body>", govde, metin))
+    return _baslik(re.sub(r"<Body>([0-9a-fA-F]+)</Body>", govde, metin), db)
 
 
-def uyumlu(yol):
+def uyumlu(yol, db=None):
     """ApplyGradeFromDRX'e verilecek yol: .drx ya da yanında .drx olan .png. Çalışan Resolve 21'den eskiyse ve dosya daha yeni bir Resolve'dan
     çıkmışsa (başlıktaki DbPrjVer büyük), uyumlu bir kopya üretip onun yolunu döndürür; başka her durumda yolu aynen döndürür. Hata olursa da aynen."""
     try:
@@ -490,14 +497,14 @@ def uyumlu(yol):
         with open(drx, encoding="utf-8") as fh:
             metin = fh.read()
         m = re.search(r'<!--DbAppVer="[\d.]+" DbPrjVer="(\d+)"-->', metin)
-        if not m or int(m.group(1)) <= DB_SURUM[h[0]]:
+        if not m or int(m.group(1)) <= _db(db):
             return yol
         st = os.stat(drx)
-        anahtar = hashlib.sha1(f"{os.path.abspath(drx)}|{st.st_mtime_ns}|{st.st_size}|{h[0]}".encode()).hexdigest()[:16]
+        anahtar = hashlib.sha1(f"{os.path.abspath(drx)}|{st.st_mtime_ns}|{st.st_size}|{h[0]}|{_db(db)}".encode()).hexdigest()[:16]
         klasor = os.path.join(tempfile.gettempdir(), "85_color_lab_uyum", anahtar)
         os.makedirs(klasor, exist_ok=True)
         hedef = os.path.join(klasor, os.path.basename(drx))
-        yeni = _metni_eskiye(metin)
+        yeni = _metni_eskiye(metin, db)
         if yeni == metin:
             return yol
         with open(hedef, "w", encoding="utf-8") as fh:
@@ -509,6 +516,31 @@ def uyumlu(yol):
         return hedef
     except (OSError, ValueError, IndexError):
         return yol
+
+
+def drx_uygula(g, yol, mod=0, gunluk=None):
+    """g.ApplyGradeFromDRX(uyumlu(yol), mod). Resolve 20'nin beta ve ara derlemeleri başlıktaki DbPrjVer'i tablodan farklı isteyebilir ve
+    uyumsuz kaydı reddeder (False döner). 21+ ve bilinmeyen sürümde tek çağrı (eskisi gibi); 21'den eskide ret gelirse sırayla bir ve iki
+    basamak eski DbPrjVer, en son kaydın kendi hali denenir. Kabul edilen basamak DB_KABUL'a yazılır, sonraki yazımlar onunla yapılır."""
+    h = HEDEF[0]
+    ilk = uyumlu(yol)
+    if g.ApplyGradeFromDRX(ilk, mod):
+        return True
+    if not h or h[0] >= 21 or h[0] not in DB_SURUM or _Z is None:
+        return False
+    taban = _db()
+    for db in (taban - 1, taban - 2):
+        yeni = uyumlu(yol, db)
+        if yeni != ilk and g.ApplyGradeFromDRX(yeni, mod):
+            DB_KABUL[0] = db
+            if gunluk:
+                gunluk(f"Resolve {'.'.join(str(x) for x in h[:4])}: .drx DbPrjVer {taban} yerine {db} ile kabul edildi, bundan sonra o kullanılacak.")
+            return True
+    if yol != ilk and g.ApplyGradeFromDRX(yol, mod):  # dönüştürülmemiş kayıt (Resolve başlığa değil gövdeye bakıyorsa)
+        if gunluk:
+            gunluk(f"Resolve {'.'.join(str(x) for x in h[:4])}: .drx yalnız dönüştürülmemiş haliyle kabul edildi.")
+        return True
+    return False
 
 
 # ------------------------------------------------------------------ dosya
