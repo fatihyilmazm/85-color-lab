@@ -390,6 +390,15 @@ DJI_ORTAK = ("air3s", "mavic3", "mini5pro", "action6")
 _DJI_NOT = {}
 _DJI_MEDYA = {}
 _DJI = {}
+# Paket DJI'nin LUT dosyasını taşımaz. Resmî dosya klasörde yoksa, paketle gelen araç değerlerinden (LUT_araclar.json) aynı dönüşüm
+# bir kez .cube olarak yazılır (KIT/DJI_yerlesik): bu üç dosya bütün tanınan modelleri kapsar (DJI_AYNI), başka model yaklaşık kalır.
+DJI_YERLESIK = {"air3s": "DJI Air 3S D-Log M to Rec.709 V1_.cube",
+                "mini5pro": "DJI Mini 5 Pro D-Log M to Rec.709 LUT.cube",
+                "action6": "DJI OSMO Action 6 D-LogM to Rec.709 LUT-11.17.cube"}
+
+
+def yerlesik_ad(ad):
+    return ad[:-5] + " (yerlesik).cube"
 
 
 def dji_model_anahtari(metin):
@@ -444,7 +453,7 @@ def dji_lut(item=None):
     for kok in (os.path.join(lut_koku(), "DJI"), KIT, lut_koku()):
         for root, dirs, files in os.walk(kok):
             dirs[:] = sorted(d for d in dirs if d.lower() not in
-                             ("kaynak", "testler", "veri", "mock", "test", "tests", "klipler", "yedekler"))
+                             ("kaynak", "testler", "veri", "mock", "test", "tests", "klipler", "yedekler", "dji_yerlesik"))
             for f in sorted(files):
                 n = f.lower()
                 if "fake" in n or "sahte" in n or "test" in n:
@@ -460,12 +469,43 @@ def dji_lut(item=None):
     return bulunan
 
 
+def dji_yerlesik(anahtar):
+    """Paketle gelen araç değerlerinden o modelin D-Log M → Rec.709 dönüşümünü .cube olarak yazar (bir kez); yolu döner, olmazsa None."""
+    ad = DJI_YERLESIK.get(anahtar)
+    if not ad:
+        return None
+    lut_araclari(None)  # kayıtları yükler
+    k_ = DURUM["lut_arac"].get(yerlesik_ad(ad))
+    if not k_:
+        return None
+    yol = os.path.join(KIT, "DJI_yerlesik", yerlesik_ad(ad))
+    if not os.path.exists(yol):
+        try:
+            gecici = yol + ".yeni"
+            M.yaz_3d(gecici, M.arac_fn(M.dji_araclari(k_["deger"])), 33, "85 Color Lab yerlesik: " + ad[:-5])
+            os.replace(gecici, yol)
+        except Exception as e:
+            try:
+                log(f"DJI yerleşik dönüşüm yazılamadı: {e}")
+            except Exception:
+                pass
+            return None
+    return yol
+
+
 def dji_lut_yedek(model, adaylar):
-    """Modelin kendi adlı LUT'u klasörde yoksa: resmi LUT'u başka bir modelin dosyasıyla aynıysa (DJI_AYNI) o dosya, tanınmayan modelde en yakını
-    (LUT'lar modelden modele ayrışır: gri eksende en çok ≈%3, renkte daha fazla) ve günlüğe ve kamera bilgisine "yaklaşık" notu yazılır;
-    hiç LUT yoksa None."""
-    if DJI_AYNI.get(model) in adaylar:  # resmi LUT zaten bu dosya: yaklaşık değil, uyarı yok
+    """Modelin kendi adlı LUT'u klasörde yoksa: resmî LUT'u başka bir modelin dosyasıyla aynıysa (DJI_AYNI) o dosya; dosya hiç yoksa paketle gelen
+    değerlerden yazılan eşdeğeri (DJI_YERLESIK); tanınmayan modelde en yakını (LUT'lar modelden modele ayrışır: gri eksende en çok ≈%3, renkte daha
+    fazla) ve günlüğe ve kamera bilgisine "yaklaşık" notu yazılır; hiçbiri yoksa None."""
+    if DJI_AYNI.get(model) in adaylar:  # resmî LUT zaten bu dosya: yaklaşık değil, uyarı yok
         return adaylar[DJI_AYNI[model]]
+    ana = DJI_AYNI.get(model, model)
+    if ana in DJI_YERLESIK and (yol := dji_yerlesik(ana)):  # modelin resmî LUT'unun paketle gelen karşılığı: yaklaşık değil
+        try:
+            log("DJI D-Log M: resmî LUT dosyası klasörde yok, paketle gelen eşdeğer değerler kullanılıyor.")
+        except Exception:
+            pass
+        return yol
     for anahtar in (*DJI_AILE.get(model, ()), *DJI_ORTAK, *sorted(adaylar)):
         if anahtar in adaylar:
             ad = DJI_MODELLERI.get(model) or "DJI (model okunamadı)"
@@ -476,6 +516,16 @@ def dji_lut_yedek(model, adaylar):
             except Exception:
                 pass
             return adaylar[anahtar]
+    for anahtar in (*DJI_AILE.get(model, ()), *DJI_ORTAK):  # hiç LUT dosyası yok, model tanınmıyor: en yakın yerleşik dönüşüm
+        if anahtar in DJI_YERLESIK and (yol := dji_yerlesik(anahtar)):
+            ad = DJI_MODELLERI.get(model) or "DJI (model okunamadı)"
+            kaynak = DJI_MODELLERI.get(anahtar) or anahtar
+            _DJI_NOT[model] = f"{ad}: DJI'nin D-Log M LUT'u bu Mac'te yok, {kaynak} dönüşümünün paketle gelen değerleri kullanılıyor (yaklaşık; kendi LUT'unu LUT/DJI klasörüne koyup paneli yeniden aç)"
+            try:
+                log(_DJI_NOT[model])
+            except Exception:
+                pass
+            return yol
     return None
 
 
@@ -1835,6 +1885,9 @@ def lut_araclari(yol):
             DURUM["lut_arac"][os.path.basename(e["lut"])] = {"md5": e["md5"], "deger": e["deger"]}
         for e in LS.STILLER:  # 85 Look Seti: dosya yok, md5 doğrulaması yok
             DURUM["lut_arac"][LS.anahtar(e)] = {"md5": None, "deger": e["deger"]}
+        for ad in DJI_YERLESIK.values():  # resmî DJI dosyası yokken yazılan eşdeğer .cube: dosya doğrulaması yok
+            if ad in DURUM["lut_arac"]:
+                DURUM["lut_arac"][yerlesik_ad(ad)] = {"md5": None, "deger": DURUM["lut_arac"][ad]["deger"]}
     k_ = DURUM["lut_arac"].get(os.path.basename(yol or ""))
     if not k_:
         return None
