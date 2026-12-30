@@ -39,7 +39,8 @@ IZINLI_JSON = {"stiller_tablo.json", "LUT_araclar.json", "kamera_ek.json"}
 # Kişisel veri: manifest'te görünse bile yazılmaz
 KORUNAN_AD = {"tercihler.json", "kullanici_stiller.json", "secim_tercih.json", "calisma_tarzi.json", "toplu_sure.json",
               "guncelleme.json", "claude_api_key.txt", "openai_api_key.txt", "hata.txt", "guncelleme_kaydi.txt",
-              "ek_looklar.json", "ARRI_tarifleri.json", "renk_koru_kapali.txt", "panel_gunlugu.txt", "kurulum_raporu.txt"}  # kişisel look katmanı, kişinin ARRI tarifi, günlükler
+              "ek_looklar.json", "ARRI_tarifleri.json", "renk_koru_kapali.txt", "panel_gunlugu.txt", "kurulum_raporu.txt",
+              "codex_giris_onay.txt"}  # kişisel look katmanı, kişinin ARRI tarifi, günlükler, Codex giriş onayı
 KORUNAN_KLASOR = {"profiller", "projeler", "yedekler", "kareler", "raporlar", "belgeler", "planlar", "paylasim", "komutlar",
                   "referanslar", "onizleme", "bilgi", "kullanici", "kullanici_yedek", ".guncelleme", "silinen_profiller",
                   "ARRI_karisim", "ARRI_LUT", "ogrenilen_yedek", "DJI_yerlesik"}

@@ -52,6 +52,7 @@ import claude_renk_abonelik as AB  # noqa: E402
 AB = importlib.reload(AB)
 import claude_renk_codex as CX  # noqa: E402
 CX = importlib.reload(CX)
+CX.ONAY_DOSYASI = os.path.join(KIT, "codex_giris_onay.txt")  # "Zaten giriş yaptım" onayı (bağlama penceresi)
 import claude_renk_goz as GZ  # noqa: E402
 import claude_renk_uretici as UR  # noqa: E402
 GZ = importlib.reload(GZ)
@@ -728,23 +729,23 @@ SL_GEL = [("s_siy", "Siyah", -50, 150, 1000.0, "siyah"), ("s_bey", "Beyaz", -250
 SL = SL_ANA + SL_GEL
 YORUM_ABONELIK, YORUM_CODEX, YORUM_YEREL, YORUM_CLAUDE, YORUM_CHATGPT = range(5)
 YORUM_LMSTUDIO = 5  # Yerel yapay zekâ: bu Mac'teki LM Studio (claude_renk_yerel_zeka)
-BAGLANTI = {"durum": "yok", "not": "", "bekleyen": None}  # yorumlayıcı bağlantısı: "claude" | "codex" | "codex_giris" (kurulu ama giriş yok) | "yok"
+BAGLANTI = {"durum": "yok", "not": "", "bekleyen": None, "pencere": 0.0, "terminal_t": 0.0, "izle_bitis": 0.0, "izle_son": 0.0, "kontrol": None, "tik": 0.0}
+# yorumlayıcı bağlantısı: durum "claude" | "codex" | "codex_giris" (kurulu ama giriş yok) | "yok"; pencere: bağlama penceresinin açılış zamanı (0 = kapalı);
+# terminal_t: Terminal betiğinin açılış zamanı; izle_bitis: giriş bitince kendiliğinden algılama bitiş zamanı
 
 
-def yorumlayici_bul():
+def yorumlayici_bul(sure=10):
     """Yorumlayıcıyı kurulu araca göre seçer (30 Aralık, kullanıcı: "yerel açılmasın, direkt bağlama adımı gelsin"): Claude kuruluysa Claude aboneliği,
-    değilse ChatGPT ile giriş yapılmış Codex; ikisi de yoksa (YORUM_YEREL, "yok" ya da "codex_giris") ve panel bağlama adımını gösterir. (indeks, durum, not)."""
+    değilse ChatGPT ile giriş yapılmış Codex; ikisi de yoksa (YORUM_YEREL, "yok" ya da "codex_giris") ve panel bağlama adımını gösterir. (indeks, durum, not).
+    Codex girişi `codex login status`, ~/.codex/auth.json ya da kişinin elle onayından (codex_giris_onay.txt) biri ile sayılır."""
     if AB.claude_yolu():
         return YORUM_ABONELIK, "claude", ""
     cx = CX.codex_yolu()
     if cx:
-        try:
-            c = subprocess.run([cx, "login", "status"], capture_output=True, timeout=8, env=AB.temiz_ortam())
-            if b"ChatGPT" in (c.stdout or b"") + (c.stderr or b""):
-                return YORUM_CODEX, "codex", ""
-        except Exception:
-            pass
-        return YORUM_YEREL, "codex_giris", "Codex bu Mac'te kurulu ama ChatGPT hesabıyla giriş yapılmamış."
+        giris, neden = CX.chatgpt_giris(cx, AB.temiz_ortam(), sure)
+        if giris:
+            return YORUM_CODEX, "codex", ""
+        return YORUM_YEREL, "codex_giris", "Codex bu Mac'te kurulu ama ChatGPT hesabıyla giriş yapılmamış" + (f" ({neden})." if neden else ".")
     return YORUM_YEREL, "yok", "Bu Mac'te ne Claude ne Codex bulundu."
 
 ARACLAR = ["Kontrol raporu (bu klip)", "Timeline'ı tara: farklı duran klipler", "Sahneleri grupla (klip rengi verir)",
@@ -10493,7 +10494,11 @@ clear
 echo "85 Color Lab · Codex (ChatGPT) bağlama"
 echo
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-if command -v codex >/dev/null 2>&1 || [ -x /Applications/Codex.app/Contents/Resources/codex-cli/bin/codex ]; then
+CODEX="$(command -v codex || true)"
+if [ -z "$CODEX" ] && [ -x /Applications/Codex.app/Contents/Resources/codex-cli/bin/codex ]; then
+  CODEX=/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex
+fi
+if [ -n "$CODEX" ]; then
   echo "Codex zaten kurulu."
 else
   echo "Codex resmî kurulum komutu çalışıyor (https://chatgpt.com/codex/install.sh) ..."
@@ -10501,60 +10506,94 @@ else
     echo; echo "Kurulum olmadı. https://github.com/openai/codex adresindeki adımlara bak, sonra panelde Bağla'ya yeniden bas."
     read -n 1 -p "Kapatmak için bir tuşa bas"; exit 1
   fi
-  export PATH="$HOME/.local/bin:$PATH"
+  CODEX="$(command -v codex || echo "$HOME/.local/bin/codex")"
 fi
 echo
+if "$CODEX" login status 2>&1 | grep -q ChatGPT; then
+  echo "ChatGPT girişi zaten var. Resolve'daki panel birkaç saniye içinde kendiliğinden algılar; bu pencereyi kapatabilirsin."
+  echo "Bu Terminal'de giriş var, panel görmüyor diye onay kaydı yazıldı." > "$HOME/Library/Application Support/85 Color Lab/codex_giris_onay.txt"
+  exit 0
+fi
 echo "Şimdi ChatGPT hesabınla giriş yapılacak (tarayıcı açılır)."
-CODEX="$(command -v codex || echo /Applications/Codex.app/Contents/Resources/codex-cli/bin/codex)"
-"$CODEX" login || "$CODEX"
-echo
-echo "Bitti. Bu pencereyi kapatıp Resolve'daki panelde Bağla'ya yeniden bas."
+if "$CODEX" login; then
+  echo
+  echo "Giriş tamam. Resolve'daki panel birkaç saniye içinde kendiliğinden algılar; bu pencereyi kapatabilirsin."
+  echo "Terminal'de codex login başarıyla bitti." > "$HOME/Library/Application Support/85 Color Lab/codex_giris_onay.txt"
+else
+  echo
+  echo "Giriş tamamlanmadı. Bu pencereyi kapatıp panelde 'Bağla'ya yeniden basabilirsin."
+fi
 """
+
+BAGLAMA_PENCERE_SURE = 300  # osascript penceresi bu kadar sn açık kalır (cevap gelmezse kendiliğinden kapanır)
+BAGLAMA_KILIT = os.path.join(KIT, ".baglama_penceresi")  # birden çok panel örneği aynı anda ikinci pencere açmasın
 
 
 def baglama_penceresi(durum):
-    """Bağlama adımı: Claude ya da Codex seçtirir (osascript penceresi). Dönen: "claude", "codex" ya da None (sonra). Hiçbir şey kendiliğinden kurulmaz:
-    kurulum komutu yalnız kişi düğmeye basınca, Terminal'de görünür biçimde çalışır."""
+    """Bağlama adımı: Claude ya da Codex seçtirir (osascript penceresi). Dönen: "claude", "codex", "codex_onay" (giriş zaten var) ya da None (sonra).
+    Hiçbir şey kendiliğinden kurulmaz: kurulum komutu yalnız kişi düğmeye basınca, Terminal'de görünür biçimde çalışır."""
     if durum == "codex_giris":
-        mesaj = ("Codex bu Mac'te kurulu ama ChatGPT hesabıyla giriş yapılmamış, o yüzden panel şimdilik yapay zekâsız yerel yorumlayıcıyla çalışıyor.\n\n"
-                 "'Giriş yap'a basınca Terminal açılır ve ChatGPT girişi başlar. Bitince panelde 'Bağla'ya yeniden bas.")
-        dugmeler, varsayilan, eslesme = '{"Sonra", "Giriş yap (Codex)"}', "Giriş yap (Codex)", {"Giriş yap (Codex)": "codex"}
+        mesaj = ("Codex bu Mac'te kurulu ama panel ChatGPT girişini göremiyor, o yüzden şimdilik yapay zekâsız yerel yorumlayıcıyla çalışıyor.\n\n"
+                 "Giriş yapmadıysan 'Giriş yap'a bas: Terminal açılır, ChatGPT girişi başlar, bitince panel kendiliğinden algılar.\n\n"
+                 "Codex'e zaten girişliysen 'Zaten giriş yaptım'a bas: panel Codex'i giriş yapılmış sayar.")
+        dugmeler = '{"Sonra", "Zaten giriş yaptım", "Giriş yap (Codex)"}'
+        varsayilan, eslesme = "Giriş yap (Codex)", {"Giriş yap (Codex)": "codex", "Zaten giriş yaptım": "codex_onay"}
     else:
         mesaj = ("85 Color Lab, renk isteklerini senin Claude ya da ChatGPT (Codex) aboneliğinle yorumlar, ek ücret yok. İkisi de bu Mac'te bulunamadı; "
                  "bağlamadan yalnız yapay zekâsız yerel yorumlayıcı çalışır.\n\nHangisini bağlayalım? Seçince Terminal açılır, resmî kurulum komutu çalışır "
-                 "ve giriş yapman istenir. Bitince panelde 'Bağla'ya yeniden bas.")
+                 "ve giriş yapman istenir. Bitince panel kendiliğinden algılar.")
         dugmeler, varsayilan, eslesme = '{"Sonra", "Codex (ChatGPT)", "Claude"}', "Claude", {"Claude": "claude", "Codex (ChatGPT)": "codex"}
-    try:
-        c = subprocess.run(["osascript", "-e", "on run a", "-e", f'display dialog (item 1 of a) with title "85 Color Lab · Bağla" buttons {dugmeler} default button "{varsayilan}"',
-                            "-e", "end run", mesaj], capture_output=True, text=True, timeout=600)
-    except Exception:
-        return None
-    if c.returncode != 0:
-        return None
-    for ad, kod in eslesme.items():
-        if ad in (c.stdout or ""):
-            return kod
+    # Önce System Events üzerinden (pencere Resolve'un önüne çıkar: arkada kalırsa kişi göremeyip "Bağla"ya basıp duruyordu), olmazsa düz biçim.
+    kalip = ('display dialog (item 1 of a) with title "85 Color Lab · Bağla" buttons ' + dugmeler + ' default button "' + varsayilan
+             + '" giving up after ' + str(BAGLAMA_PENCERE_SURE))
+    for betik in (["-e", "on run a", "-e", 'tell application "System Events"', "-e", "activate", "-e", kalip, "-e", "end tell", "-e", "end run"],
+                  ["-e", "on run a", "-e", kalip, "-e", "end run"]):
+        try:
+            c = subprocess.run(["osascript"] + betik + [mesaj], capture_output=True, text=True, timeout=BAGLAMA_PENCERE_SURE + 60)
+        except Exception:
+            return None
+        if c.returncode == 0:
+            cikti = c.stdout or ""
+            if "gave up:true" in cikti:
+                return None
+            for ad, kod in eslesme.items():
+                if ("button returned:" + ad) in cikti:
+                    return kod
+            return None
+        if "-128" in (c.stderr or ""):  # kişi iptal etti
+            return None
     return None
 
 
 def baglama_baslat(kod):
-    """Seçilen aracın bağlama betiğini KIT'e yazıp Terminal'de açar (open ... .command). Dönen: günlük satırı."""
+    """Seçilen aracın bağlama betiğini KIT'e yazıp Terminal'de açar (open ... .command); "codex_onay": giriş zaten var, panel Codex'i seçer.
+    Aynı anda iki Terminal açılmaz. Dönen: günlük satırı."""
+    if kod == "codex_onay":
+        with open(os.path.join(KIT, "codex_giris_onay.txt"), "w", encoding="utf-8") as fh:
+            fh.write("Kişi bağlama penceresinde 'Zaten giriş yaptım' dedi; panel Codex'i ChatGPT girişi yapılmış sayar. Yanlışsa bu dosyayı sil.\n")
+        baglanti_uygula(yorumlayici_bul(3), sessiz=True)  # onay dosyası varken anında döner
+        return "Codex girişi onaylandı: Codex (ChatGPT) yorumlayıcı olarak seçildi. İlk istekte giriş yoksa panel bunu yazar."
+    simdi = time.time()
+    if simdi - BAGLANTI["terminal_t"] < 90:
+        return "Bağlama Terminal'de zaten açıldı; açılan pencereden devam et (görmüyorsan Cmd+Tab ile Terminal'e geç)."
     govde, ad = (CLAUDE_BAGLA, "Baglan_Claude.command") if kod == "claude" else (CODEX_BAGLA, "Baglan_Codex.command")
     yol = os.path.join(KIT, ad)
     with open(yol, "w", encoding="utf-8") as fh:
         fh.write(govde)
     os.chmod(yol, 0o755)
     subprocess.Popen(["open", yol])
-    return f"{'Claude' if kod == 'claude' else 'Codex'} bağlama Terminal'de açıldı ({ad}). Giriş bitince panelde 'Bağla'ya yeniden bas."
+    BAGLANTI["terminal_t"], BAGLANTI["izle_bitis"], BAGLANTI["izle_son"] = simdi, simdi + 600, 0.0
+    return f"{'Claude' if kod == 'claude' else 'Codex'} bağlama Terminal'de açıldı ({ad}). Giriş bitince panel kendiliğinden algılar (en çok 10 dk)."
 
 
-def baglanti_yenile(sessiz=False):
-    """Bağlantıyı yeniden denetler; bağlıysa yorumlayıcıyı seçer ve düğmeyi gizler. True: bağlı."""
-    idx, durum, nota = yorumlayici_bul()
+def baglanti_uygula(sonuc, sessiz=False):
+    """yorumlayici_bul() sonucunu panele işler: bağlıysa yorumlayıcıyı seçer ve düğmeyi gizler. True: bağlı."""
+    idx, durum, nota = sonuc
     BAGLANTI.update(durum=durum, **{"not": nota})
     if durum in ("claude", "codex"):
         I["yorum"].CurrentIndex = idx
         I["baglan"].Hidden = True
+        BAGLANTI["izle_bitis"] = 0.0
         yorum_degisti()
         log(f"{'Claude' if durum == 'claude' else 'Codex (ChatGPT)'} bağlı: yorumlayıcı olarak seçildi.")
         return True
@@ -10565,48 +10604,141 @@ def baglanti_yenile(sessiz=False):
     return False
 
 
+def baglanti_yenile(sessiz=False):
+    """Bağlantıyı yeniden denetler (panel donmasın diye arka planda, en çok ~20 sn). True: bağlı."""
+    return baglanti_uygula(arkada(yorumlayici_bul, 20), sessiz)
+
+
+def baglama_one_getir():
+    """Açık bağlama penceresi Resolve'un arkasında kaldıysa öne getirmeyi dener (hata sessizce geçilir)."""
+    try:
+        subprocess.Popen(["osascript", "-e", 'tell application "System Events" to set frontmost of every process whose name is "osascript" or name is "System Events" to true'],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def baglama_pencere_ac():
+    """Bağlama penceresini ARKA planda açar; zaten açıksa (bu panelde ya da başka bir panel örneğinde) ikincisini açmaz. True: yeni pencere açıldı.
+    Önceden pencere paneli bekleterek açılıyordu: pencere arkada kalınca kişi 'Bağla'ya basıp duruyor, sıradaki tıklar sırayla yığılıp pencereyi
+    arka arkaya açıyordu (30 Aralık)."""
+    simdi = time.time()
+    if BAGLANTI["pencere"] and simdi - BAGLANTI["pencere"] < BAGLAMA_PENCERE_SURE + 70:
+        return False
+    try:
+        if simdi - os.path.getmtime(BAGLAMA_KILIT) < BAGLAMA_PENCERE_SURE + 70:
+            return False
+    except OSError:
+        pass
+    try:
+        with open(BAGLAMA_KILIT, "w") as fh:
+            fh.write(f"{os.getpid()} {CALISMA}\n")
+    except OSError:
+        pass
+    b = BAGLANTI["bekleyen"] = {"bitti": False, "kod": None, "an": simdi}
+    BAGLANTI["pencere"] = simdi
+    durum = BAGLANTI["durum"]
+
+    def calis():
+        try:
+            b["kod"] = baglama_penceresi(durum)
+        finally:
+            b["bitti"] = True
+            BAGLANTI["pencere"] = 0.0
+            try:
+                os.remove(BAGLAMA_KILIT)
+            except OSError:
+                pass
+    threading.Thread(target=calis, daemon=True).start()
+    return True
+
+
 def baglan_tikla(ev=None):
+    simdi = time.time()
+    if simdi - BAGLANTI["tik"] < 3:  # üst üste basış ve sırada bekleyen tıklar tek sayılır
+        return
+    try:
+        _baglan_tikla_ic(simdi)
+    finally:
+        BAGLANTI["tik"] = time.time()
+
+
+def _baglan_tikla_ic(simdi):
+    if BAGLANTI["pencere"] and simdi - BAGLANTI["pencere"] < BAGLAMA_PENCERE_SURE + 70:
+        baglama_one_getir()
+        I["durum"].Text = "Bağlama penceresi zaten açık: Resolve'un arkasında kalmış olabilir, Cmd+Tab ile bak."
+        return
+    if BAGLANTI["izle_bitis"] > simdi and simdi - BAGLANTI["terminal_t"] < 90:
+        I["durum"].Text = "Terminal'de bağlama sürüyor, panel bitince kendisi algılar. Pencereyi görmüyorsan Cmd+Tab ile Terminal'e geç."
+        return
     if baglanti_yenile(sessiz=True):
         I["durum"].Text = "Yorumlayıcı bağlı."
         return
-    kod = arkada(baglama_penceresi, BAGLANTI["durum"])
-    if kod:
-        try:
-            log(baglama_baslat(kod))
-            I["durum"].Text = "Terminal'de bağlamayı bitir, sonra 'Bağla'ya yeniden bas."
-        except Exception as e:
-            log(f"Bağlama betiği açılamadı ({type(e).__name__}: {e}).")
+    if globals().get("canli_t") is None:  # zamanlayıcı yok: pencerenin cevabı beklenip burada işlenir
+        kod = arkada(baglama_penceresi, BAGLANTI["durum"])
+        if kod:
+            try:
+                log(baglama_baslat(kod))
+            except Exception as e:
+                log(f"Bağlama betiği açılamadı ({type(e).__name__}: {e}).")
+        return
+    if baglama_pencere_ac():
+        I["durum"].Text = "Bağlama penceresi açıldı; görmüyorsan Cmd+Tab ile bak."
     else:
-        I["durum"].Text = "Bağlama sonraya bırakıldı: 'Bağla' düğmesiyle istediğin zaman yapabilirsin."
+        I["durum"].Text = "Bağlama penceresi zaten açık: Resolve'un arkasında kalmış olabilir, Cmd+Tab ile bak."
 
 
 def baglama_yokla():
-    """Açılış penceresinin yanıtı (arka iş parçacığından gelir) ana iş parçacığında işlenir."""
+    """Zamanlayıcıdan çağrılır (ana iş parçacığı): açılış/düğme penceresinin yanıtını işler; Terminal'de giriş yapılırken bağlantıyı arka planda yoklar,
+    bağlanınca yorumlayıcıyı kendiliğinden seçer ('Bağla'ya yeniden basmak gerekmez)."""
+    simdi = time.time()
     b = BAGLANTI.get("bekleyen")
-    if not b or not b.get("bitti"):
+    if b and b.get("bitti"):
+        BAGLANTI["bekleyen"], BAGLANTI["pencere"] = None, 0.0
+        if b.get("kod"):
+            try:
+                log(baglama_baslat(b["kod"]))
+                I["durum"].Text = "Terminal'de bağlamayı bitir, panel kendiliğinden algılar." if b["kod"] != "codex_onay" else "Codex girişi onaylandı."
+            except Exception as e:
+                log(f"Bağlama betiği açılamadı ({type(e).__name__}: {e}).")
+    if not BAGLANTI["izle_bitis"]:
         return
-    BAGLANTI["bekleyen"] = None
-    if b.get("kod"):
+    if simdi > BAGLANTI["izle_bitis"]:
+        BAGLANTI["izle_bitis"], BAGLANTI["kontrol"] = 0.0, None
+        log("Bağlama beklemesi bitti; hâlâ bağlı değilse 'Bağla'ya basıp yeniden dene.")
+        return
+    k = BAGLANTI.get("kontrol")
+    if k is not None:
+        if not k["bitti"]:
+            return
+        BAGLANTI["kontrol"] = None
+        if k["sonuc"] and baglanti_uygula(k["sonuc"], sessiz=True):
+            I["durum"].Text = "Bağlandı."
+        return
+    if simdi - BAGLANTI["izle_son"] < 8:
+        return
+    BAGLANTI["izle_son"] = simdi
+    k = BAGLANTI["kontrol"] = {"bitti": False, "sonuc": None}
+
+    def calis():
         try:
-            log(baglama_baslat(b["kod"]))
-            I["durum"].Text = "Terminal'de bağlamayı bitir, sonra 'Bağla'ya yeniden bas."
-        except Exception as e:
-            log(f"Bağlama betiği açılamadı ({type(e).__name__}: {e}).")
+            k["sonuc"] = yorumlayici_bul(6)
+        except Exception:
+            pass
+        finally:
+            k["bitti"] = True
+    threading.Thread(target=calis, daemon=True).start()
 
 
 def baglama_acilis():
     """Panel açılırken Claude da Codex da bağlı değilse bağlama adımı doğrudan gelir (yerel yorumlayıcıya sessizce düşülmez); pencere arka planda açılır."""
     if BAGLANTI["durum"] in ("claude", "codex"):
         return
+    if os.environ.get("CLAUDE_RENK_PANEL") or os.environ.get("CLAUDE_RENK_SESSIZ"):  # test düzeneği panelin gövdesini yükler: gerçek ekranda pencere açılmaz
+        log("Bağlama penceresi test ortamında açılmadı.")
+        return
     log(f"Yorumlayıcı bağlı değil: {BAGLANTI['not']} Bağlama adımı açıldı ('Bağla' düğmesiyle sonra da yapılır).")
-    b = BAGLANTI["bekleyen"] = {"bitti": False, "kod": None}
-
-    def calis():
-        try:
-            b["kod"] = baglama_penceresi(BAGLANTI["durum"])
-        finally:
-            b["bitti"] = True
-    threading.Thread(target=calis, daemon=True).start()
+    baglama_pencere_ac()
 
 
 def yorum_degisti(ev=None):

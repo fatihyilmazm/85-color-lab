@@ -23,6 +23,45 @@ def codex_yolu():
     return None
 
 
+ONAY_DOSYASI = None  # panel, KIT içindeki "codex_giris_onay.txt" yolunu verir: kişi bağlama penceresinde "Zaten giriş yaptım" dediyse giriş var sayılır
+
+
+def _auth_json_chatgpt():
+    """~/.codex/auth.json içinde ChatGPT girişinin belirteçleri var mı? Yalnız varlığına bakılır, içerik okunup başka yere yazılmaz."""
+    yol = os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "auth.json")
+    try:
+        with open(yol, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(d, dict):
+        return False
+    t = d.get("tokens")
+    if isinstance(t, dict) and (t.get("access_token") or t.get("id_token") or t.get("refresh_token")):
+        return True
+    return str(d.get("auth_mode") or "").lower() in ("chatgpt", "chatgptauthtokens", "chatgpt_auth_tokens")
+
+
+def chatgpt_giris(yol, env, sure=15):
+    """ChatGPT hesabıyla Codex girişi var mı? (var, neden). Önce yerel kanıtlar (hızlı): ~/.codex/auth.json'daki ChatGPT belirteçleri ya da kişinin
+    elle onayı; yoksa `codex login status`. (30 Aralık: yalnız `login status` sayılıyordu; Resolve'un ortamında yanıt gecikince "giriş yok"
+    çıkıyor, bağlama penceresi girişten sonra da tekrar tekrar açılıyordu.)"""
+    if _auth_json_chatgpt():
+        return True, ""
+    if ONAY_DOSYASI and os.path.isfile(ONAY_DOSYASI):
+        return True, ""
+    try:
+        c = subprocess.run([yol, "login", "status"], capture_output=True, timeout=sure, env=env)
+        cikti = (c.stdout or b"") + (c.stderr or b"")
+        if b"ChatGPT" in cikti:
+            return True, ""
+        return False, "durum: " + cikti.decode("utf-8", "replace").strip()[:120]
+    except subprocess.TimeoutExpired:
+        return False, f"'codex login status' {sure} sn içinde yanıt vermedi"
+    except OSError as exc:
+        return False, f"'codex login status' çalışmadı ({exc})"
+
+
 def modeller():
     """Codex'in kendi model listesi: [(kimlik, ad)]. Codex uygulamasının önbelleğinden (~/.codex/models_cache.json) okunur,
     böylece liste hesabın gördüğüyle aynı kalır; yalnız Codex'te listelenen ve kare görebilen modeller. Önbellek yoksa boş."""
@@ -48,9 +87,9 @@ def sor(sistem, istem, png=None, sure=150, model=None, caba=None):
         raise CodexHatasi("Codex bulunamadı. Codex ya da ChatGPT uygulaması kurulu olmalı.")
     env = AB.temiz_ortam()  # OPENAI_API_KEY aktarılmaz
     try:
-        durum = subprocess.run([yol, "login", "status"], capture_output=True, timeout=30, env=env)
-        if b"ChatGPT" not in durum.stdout + durum.stderr:
-            raise CodexHatasi("Codex'te ChatGPT aboneliğiyle giriş yapılmamış. Codex uygulamasında ChatGPT ile giriş yap.")
+        giris, neden = chatgpt_giris(yol, env, 30)
+        if not giris:
+            raise CodexHatasi("Codex'te ChatGPT aboneliğiyle giriş yapılmamış. Codex uygulamasında ChatGPT ile giriş yap." + (f" ({neden})" if neden else ""))
         with tempfile.TemporaryDirectory() as bos:
             yanit = os.path.join(bos, "yanit.txt")
             # ignore-user-config: config.toml'daki başka sağlayıcı (ör. Ollama) yerine ChatGPT aboneliği kullanılır.
