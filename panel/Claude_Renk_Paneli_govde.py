@@ -34,6 +34,8 @@ import importlib  # noqa: E402
 import claude_renk_motor as M  # noqa: E402
 import claude_renk_komut as K  # noqa: E402
 import claude_renk_look_seti as LS  # noqa: E402
+import claude_renk_kendi_lut as KLU  # noqa: E402  (bu bilgisayardaki Rec.709 look LUT'ları stil olarak)
+import claude_renk_arri_karisim as AR  # noqa: E402  (kişinin KENDİ ARRI LUT'larından karışım; pakette LUT yok)
 import claude_renk_yerel as Y  # noqa: E402
 # Resolve aynı Python'u açık tutar: panel her açılışta motorun ve yorumlayıcının en yeni sürümünü yüklesin
 M = importlib.reload(M)
@@ -198,9 +200,29 @@ def look_seti():
     return out
 
 
+KENDI_LUT_OZET = {"look": 0, "donusum": 0}
+
+
+def kendi_lutlar():
+    """Bu bilgisayardaki (Resolve LUT klasörü ve alt klasörleri) Rec.709 look LUT'ları: 'Bu Mac'in LUT'ları' kategorisinde seçilir.
+    Panel onları kamera dönüşümünden sonra uygular; log → Rec.709 gibi dönüşüm LUT'ları listeye girmez."""
+    out = []
+    try:
+        looklar, donusum = KLU.tara(lut_koku())
+    except Exception:
+        return out
+    KENDI_LUT_OZET.update(look=len(looklar), donusum=donusum)
+    for id_, ad, yol in looklar:
+        E = dict(M.NOTR)
+        E.update(id=id_, ad=ad, kategori=KLU.KATEGORI, kaynak="bu bilgisayar", tarif="", etiket=ad, notlar="", lut_yol=yol,
+                 kutuphane=True, kendi_lut=True)  # kutuphane: galeriye ve yapay zekâ istemlerine yüzlerce LUT basılmaz
+        out.append(E)
+    return out
+
+
 def stilleri_yukle():
     # kütüphane en sonda: diğer stillerin sıra numaraları değişmez
-    S = mfy_stilleri() + [dict(e) for e in T["stiller"]] + mfy_kutuphane() + look_seti()
+    S = mfy_stilleri() + [dict(e) for e in T["stiller"]] + mfy_kutuphane() + look_seti() + kendi_lutlar()
     by = {e["id"]: e for e in S}
     for t in UR.hazir(KIT) + UR.oku(KIT):
         E = UR.stil(t, by, "Ürettiklerim")
@@ -916,6 +938,8 @@ win2 = disp.AddWindow({"ID": WID2, "WindowTitle": "85 Color Lab · Gelişmiş", 
                              "ToolTip": "Renk bitince en iyi model kareye bakar, son dokunuşu yapar, tekrar bakar"}),
                 ui.CheckBox({"ID": "ders", "Text": "Öğrendiklerimi uygula", "Checked": True, "Weight": 0,
                              "ToolTip": "Öğren'le öğrendiğim düzeltmelerin nedenini aynı ve benzer kliplere uygular; sonucu görüntü ve grafikle denetler, tutmazsa geri alır"}),
+                ui.Button({"ID": "ogren_sifirla", "Text": "Öğrenilenleri sıfırla", "Weight": 0, "StyleSheet": IKINCIL,
+                           "ToolTip": "Panelin senden öğrendiği zevk ve dersleri kenara alır; silmez (ogrenilen_yedek klasöründe durur)"}),
                 ui.VGap(0, 1)]),
             # 3 · YAPAY ZEKÂ
             ui.VGroup({"Spacing": 6}, [
@@ -1172,6 +1196,13 @@ for y in ("Bu klip", "Tüm klipler (timeline kopyasında)"):
     I["is_kapsam"].AddItem(y)
 for a_ in ARACLAR:
     I["arac"].AddItem(a_)
+
+try:  # kişinin tarif dosyası (ARRI_tarifleri.json) başlangıç stil gücü önerebilir: sinematik, yüksek yoğunluk
+    _ag = AR.varsayilan(KIT).get("guc")
+    if isinstance(_ag, (int, float)) and 0.5 <= _ag <= 1.5:
+        M.VARSAYILAN["guc"] = float(_ag)
+except Exception:
+    pass
 
 DURUM = {"P": dict(M.VARSAYILAN), "arac": {}, "nr": {}, "drt": {}, "liste": [], "sync": False, "ref": None, "kar": -1, "kar_t": 0.0, "gelismis": False,
          "klip_id": None, "imza": "", "imza_t": 0.0, "uygulanan": {}, "lut_imza": {}, "kur": {},
@@ -1527,7 +1558,7 @@ def log(msg):
 
 def kategoriler():
     k = sorted({s["kategori"] for s in STILLER}, key=K.ascii_tr)
-    on = [x for x in ["Kendi Stillerim", "Ürettiklerim"] + MFY_KATLAR + RENK_KATLAR if x in k]
+    on = [x for x in ["Kendi Stillerim", "Ürettiklerim", KLU.KATEGORI] + MFY_KATLAR + RENK_KATLAR if x in k]
     return ["Hepsi"] + on + [x for x in k if x not in on]
 
 
@@ -1953,15 +1984,51 @@ def donusum_degeri(item, k, w, d, gamut=None):
     return {X.AGAC[0]: {"arac": bir, "yedek": [k, w, d]}, X.AGAC[3]: {"arac": dort, "yedek": [k, w, d]}}
 
 
+def arri_coz(E):
+    """Kişinin KENDİ bilgisayarında ARRI Blockbuster LUT'ları varsa, tarifi (ARRI_tarifleri.json) olan look'u onlardan pişirir:
+    lut_yol pişmiş .cube olur ve look 05'te LUT olarak kurulur (araç tarifinden daha doğru). Tarif ya da LUT yoksa E aynen döner
+    (panelin araç tarifi). Sonuç ve neden günlüğe bir kez yazılır."""
+    ad = (E or {}).get("ad")
+    if not ad:
+        return E
+    onb = DURUM.setdefault("arri", {})
+    if E.get("kendi_lut"):  # bu bilgisayarın LUT'u: bozuksa look sessizce tarafsız kalmasın, nedeni günlüğe yazılsın
+        yol = E.get("lut_yol")
+        if yol not in onb:
+            try:
+                n_, d_ = M.cube_oku(yol)
+                onb[yol] = (yol if n_ >= 2 and len(d_) == n_ ** 3 else None, False)
+            except Exception:
+                onb[yol] = (None, False)
+            if onb[yol][0] is None:
+                log(f"UYARI: {ad}: LUT dosyası okunamadı ya da bozuk ({yol}); bu look uygulanmadı.")
+        return E if onb[yol][0] else dict(E, lut_yol=None)
+    if ad not in onb:
+        try:
+            yol, saf, mesaj = AR.pisir(KIT, ad, lut_koku(), M)
+        except Exception as e:  # pişirme hiçbir zaman kurulumu düşürmesin
+            yol, saf, mesaj = None, False, f"ARRI karışımı pişirilemedi ({type(e).__name__}: {e}) → panelin araç tarifi kullanıldı"
+        onb[ad] = (yol, saf)
+        if mesaj:
+            log(f"{ad}: {mesaj}")
+    yol, saf = onb[ad]
+    return dict(E, lut_yol=yol, lut_temiz=not saf) if yol else E
+
+
+def look_lutleri(klasor, E, P, n3=25):
+    return M.look_lutleri(klasor, arri_coz(E), P, n3)
+
+
 def look_degeri(E, PL):
     """05–08: look katmanı. Araç değerleri hazır olmayan bir MFY Special LUT'u 05'te LUT olarak kalır."""
+    E = arri_coz(E)
     if katman_nodlari():  # Grup / Timeline: look paylaşılır, klip başına ten döndürmesi taşıyamaz (ten_oto hep 0)
         PL = dict(PL or {}, ten_oto=0, uc_sabit=1)  # 05 eğrisi uçlarda sabit: ucu 11 oturtur (look 11'den sonra gelir)
     yol = E.get("lut_yol")
     mfy = lut_araclari(yol) if yol else None
     A = M.look_araclari(E, PL, mfy)
     if yol and not mfy:
-        A["05"] = {"lut": M.look_lutleri(os.path.join(CL, "look"), E, PL, 25)["05"]}
+        A["05"] = {"lut": look_lutleri(os.path.join(CL, "look"), E, PL, 25)["05"]}
     return {X.AGAC[int(a) - 1]: {"arac": v} for a, v in A.items()}
 
 
@@ -2694,7 +2761,10 @@ def klibe_uygula(item=None, stil_i=None, P=None, kamera=None, sessiz=False, E=No
         for i in (x_ for x_ in (1, 4, 5, 6, 7) if x_ <= g.GetNumNodes()):  # 08–11'i onuncu_node açar (kısa tarzda olmayan node'a dokunulmaz)
             g.SetNodeEnabled(i, i != 4 or k != K_REC709)
     else:
-        yollar = M.look_lutleri(os.path.join(CL, "look"), E, PL, 25)
+        E_ = arri_coz(E)
+        if E_.get("lut_yol") and not os.path.exists(E_["lut_yol"]):  # eski LUT'lu ağaç araç tarifini kuramaz: look tarafsız kalır, nedeni görünsün
+            log(f"UYARI: {E_.get('ad')} bu LUT'lu ağaçta uygulanamadı: ARRI LUT'ları bulunamadı ve araç tarifi yalnız gerçek araçlı ağaçta kurulur")
+        yollar = look_lutleri(os.path.join(CL, "look"), E, PL, 25)
         cst = donusum_lut(X.AGAC[0], k, w, d) if log_kamera(k) else None
         drt = donusum_lut(X.AGAC[3], k, w, d) if log_kamera(k) else dji_drt
         cikis_lut(*cikis[2:])  # dosyaların hepsi önce yazılsın ki LUT listesi en çok bir kez yenilensin
@@ -3570,7 +3640,7 @@ def otomatik_duzelt(item=None, sessiz=False, E=None, P=None, k=None, yuzler=None
             arac_yaz(item, look_degeri(E, PL))
             g = item.GetNodeGraph(1)
         else:
-            lut_koy(g, 8, M.look_lutleri(look, E, PL)["08"])
+            lut_koy(g, 8, look_lutleri(look, E, PL)["08"])
         g.SetNodeEnabled(son_node(g) if gt else 9, False)
         dinlen(0.15)
         kare = kare_oku(uclar=gt) or thumb_ham(tl)
@@ -3596,7 +3666,7 @@ def otomatik_duzelt(item=None, sessiz=False, E=None, P=None, k=None, yuzler=None
                 g = item.GetNodeGraph(1)
             else:
                 cikis_lut(*c[2:])
-                tamam = lut_koy(g, 8, M.look_lutleri(look, E, PT)["08"])
+                tamam = lut_koy(g, 8, look_lutleri(look, E, PT)["08"])
             kod = tamam and cikis_yaz(item, g, c, uc_ham)
             if not kod:
                 raise RuntimeError("son node yazılamadı")
@@ -4749,7 +4819,7 @@ def kur(item, E=None, P=None, k=None, ref=None, g=None, yedek=True, sessiz=False
         g = item.GetNodeGraph(1)
     n = son_node(g) if gt else min(10, g.GetNumNodes())
     for t_ in () if gt else TEN_ADIM:  # bu look'un ten açısı takımı; hazırsa dosya yazılmaz
-        M.look_lutleri(os.path.join(CL, "look"), E, dict(M.p_lut(P), ten_oto=t_))
+        look_lutleri(os.path.join(CL, "look"), E, dict(M.p_lut(P), ten_oto=t_))
     if not cdl_yaz(item, 2, NOTR_CDL):
         return "02 DENGE yazılamadı"
     DURUM.pop("look_neden", None)
@@ -6252,7 +6322,7 @@ def galeri_goster(sayfa=0, grup=None):
     yan += [ui.HGroup({"Weight": 0}, gdugme[r:r + 2]) for r in range(0, len(gdugme), 2)]
     yan += [ui.VGap(6),
             ui.HGroup({"Weight": 0}, [ui.Label({"Text": "GÜÇ", "Weight": 0, "StyleSheet": BASLIK}),
-                                      ui.Slider({"ID": "gguc", "Minimum": 0, "Maximum": 100, "Value": int(DURUM["P"]["guc"] * 100),
+                                      ui.Slider({"ID": "gguc", "Minimum": 0, "Maximum": 150, "Value": int(DURUM["P"]["guc"] * 100),
                                                  "Orientation": "Horizontal"}),
                                       ui.Label({"ID": "gguc_v", "Text": f"{DURUM['P']['guc']:.2f}", "Weight": 0, "MinimumSize": [36, 0]})]),
             ui.Label({"Text": "GENEL AYAR  ·  Color Wheels'a yazılır (03 ELLE)", "Weight": 0, "StyleSheet": BASLIK}),
@@ -9879,6 +9949,55 @@ def sifirla(ev):
     p_to_ui()
 
 
+OGRENILEN_YEDEK = os.path.join(KIT, "ogrenilen_yedek")
+
+
+def ogrenilenler():
+    """Panelin senden öğrendikleri: (yol, kitteki göreli ad). Yalnız var olanlar."""
+    aday = [(TERCIH, "tercihler.json"), (OGREN, os.path.join("projeler", "ogren")),
+            (os.path.join(KIT, "bilgi", "vakalar"), os.path.join("bilgi", "vakalar"))]
+    return [(y, g) for y, g in aday if os.path.exists(y)]
+
+
+def ogrenilenleri_sifirla(ev=None):
+    """Öğrenilenleri sıfırlar: zevk (tercihler.json), Öğren dersleri (projeler/ogren) ve vaka arşivi (bilgi/vakalar) SİLİNMEZ,
+    ogrenilen_yedek/<tarih>/ altına aynı yerleriyle taşınır (geri almak için içindekini eski yerine taşı). Önce onay sorar."""
+    liste = ogrenilenler()
+    if not liste:
+        I["durum"].Text = "Sıfırlanacak öğrenilmiş bir şey yok."
+        log("Öğrenilenleri sıfırla: öğrenilmiş zevk ya da ders bulunamadı, bir şey yapılmadı.")
+        return
+    soru = ("Panelin senden öğrendiği zevk ve dersler sıfırlansın mı?\n\n" + "\n".join("• " + g for _, g in liste)
+            + "\n\nSilinmez: bir yedek klasörüne taşınır. Klipteki renkler ve ayarların değişmez.")
+    try:
+        c = arkada(subprocess.run, ["osascript", "-e", "on run a",
+                                   "-e", 'display dialog (item 1 of a) with title "85 Color Lab" buttons {"Vazgeç", "Sıfırla"} default button "Vazgeç" with icon caution',
+                                   "-e", "end run", soru], capture_output=True, text=True, timeout=300)
+        onay = c.returncode == 0 and "Sıfırla" in (c.stdout or "")
+    except Exception as e:
+        log(f"Öğrenilenleri sıfırla: onay penceresi açılamadı ({e}); bir şey yapılmadı.")
+        return
+    if not onay:
+        I["durum"].Text = "Öğrenilenler sıfırlanmadı (vazgeçildi)."
+        return
+    hedef = os.path.join(OGRENILEN_YEDEK, time.strftime("%Y%m%d_%H%M%S"))
+    tasinan, hata = [], []
+    for yol, goreli in liste:
+        try:
+            dst = os.path.join(hedef, goreli)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.move(yol, dst)
+            tasinan.append(goreli)
+        except OSError as e:
+            hata.append(f"{goreli}: {e}")
+    DURUM["tercih"] = None  # bellekteki kopyalar da boşalsın
+    DURUM["ders_kamera"], DURUM["ders_bildirildi"], DURUM["ogren_olcu"] = {}, {}, {}
+    OGREN_BEKLEYEN.clear()
+    log(f"Öğrenilenler sıfırlandı ({', '.join(tasinan) or 'hiçbiri'}) → {hedef}. Geri almak için o klasördeki dosyaları eski yerine ({KIT}) taşı."
+        + (f" Taşınamayanlar: {'; '.join(hata)}" if hata else ""))
+    I["durum"].Text = "Öğrenilenler sıfırlandı" + (f" (hata: {len(hata)})" if hata else "") + f" · yedek: ogrenilen_yedek/{os.path.basename(hedef)}"
+
+
 def gelismis_ac(ev=None):
     DURUM["gelismis"] = not DURUM["gelismis"]
     if DURUM["gelismis"]:
@@ -10985,6 +11104,7 @@ bagla("a_lut", "Clicked", adim_lut)
 bagla("a_look", "Clicked", adim_look)
 bagla("parcali", "Clicked", parcali_tik)
 bagla("sifirla", "Clicked", sifirla)
+bagla("ogren_sifirla", "Clicked", ogrenilenleri_sifirla)
 bagla("kaydet", "Clicked", stil_kaydet)
 bagla("geri", "Clicked", geri_al)
 bagla("ileri", "Clicked", ileri_al)
@@ -11219,7 +11339,10 @@ bagla("rp_ac", "Clicked", rp_ac)
 kendini_guncelle()
 kategori_doldur()
 karistir_doldur()
-_varsayilan_stil = next((i_ for i_, s_ in enumerate(STILLER) if s_["id"] == "baslangic_belgesel"), 0)  # paket: tarafsız başlangıç
+_vs_id = AR.varsayilan(KIT).get("stil")  # tarif dosyası bir başlangıç stili önerebilir (sinematik); yoksa paketin tarafsız başlangıcı
+_varsayilan_stil = next((i_ for i_, s_ in enumerate(STILLER) if _vs_id and s_["id"] == _vs_id), None)
+if _varsayilan_stil is None:
+    _varsayilan_stil = next((i_ for i_, s_ in enumerate(STILLER) if s_["id"] == "baslangic_belgesel"), 0)  # paket: tarafsız başlangıç
 stil_listesi_doldur(_varsayilan_stil)
 stil_degisti()
 p_to_ui()
@@ -11245,6 +11368,15 @@ if canli_t is not None:
 else:
     I["durum"].Text = "Bu Resolve sürümünde zamanlayıcı yok: klip değişince Yenile'ye, ayar değişince 'Rengi oluştur'a bas."
 gunluk_dosyaya("=" * 6 + f" panel açıldı {time.strftime('%Y-%m-%d %H:%M:%S')} · Resolve {RESOLVE_SURUM_HAM!r} · Python {sys.version.split()[0]} · zstd {X.ZSTD_YOL or 'yok'}")
+if KENDI_LUT_OZET["look"] or KENDI_LUT_OZET["donusum"]:
+    log(f"Bu Mac'in LUT'ları: {KENDI_LUT_OZET['look']} Rec.709 look LUT'u stil listesinde ('{KLU.KATEGORI}' kategorisi; kamera dönüşümünden sonra uygulanır)"
+        + (f", {KENDI_LUT_OZET['donusum']} dönüşüm LUT'u (log → Rec.709 vb.) look olmadığı için listeye alınmadı." if KENDI_LUT_OZET["donusum"] else "."))
+try:
+    _arl = (AR.tarifler(KIT).get("looklar") or {})
+    log(f"ARRI karışımı: {len(_arl)} look için tarif var; look ilk kullanılınca bu bilgisayardaki ARRI LUT'larından pişirilir (bulunamazsa araç tarifi)." if _arl
+        else "ARRI karışımı: tarif dosyası yok, look'lar panelin araç tarifleriyle kurulur.")
+except Exception:
+    pass
 if not sablon_yolu():
     log("PNG eşli bir şablon bulunmadı. Stil tek node'a uygulanır. Açık node ağacı için Gelişmiş ▸ '9 node şablonunu kaydet'.")
 if not X.var():

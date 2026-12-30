@@ -50,6 +50,10 @@ Panelde **Puan / Rapor** düğmesi bir pencere açar.
 - Varsayılan içerik: notun, puanların, panel ayarların ve klibin ölçüleri (sayılar). İşaretlersen: kendi profil ve stillerin, elle değiştirdiğin program dosyaları. Kare ya da görüntü hiçbir zaman girmez, API anahtarı, klasör yolu ve kullanıcı adı da girmez. İstersen ekran görüntülerini zip'le birlikte ayrıca gönder.
 - **Kendi bilgisayarında istediğin gibi değiştir:** kaydırıcılar, profiller, stiller serbest. Program dosyasını (`.py`) elle değiştirirsen güncelleme eski halini `kullanici_yedek` klasörüne alır; ayrıca rapora "elle değiştirdiğim program dosyaları" kutusuyla ekleyebilirsin. Değişikliğin bize dönmesi bugün **dosyayı ilettiğinde** olur; otomatik eşitleme sonraki adım.
 
+## Bu Mac'in LUT'ları ve öğrenilenleri sıfırlama
+- Stil kategorilerinde **Bu Mac'in LUT'ları** çıkar: Resolve'un LUT klasöründeki (alt klasörler dahil) Rec.709 look `.cube` dosyalarını listeler; paket hiçbir LUT taşımaz. Panel onları kamera dönüşümünden sonra uygular. "Log → Rec.709" gibi dönüşüm LUT'ları look olmadığı için listeye girmez (kamera dönüşümünü panel kendisi yapar).
+- **Gelişmiş › Araçlar › Öğrenilenleri sıfırla:** panelin senden öğrendiği zevk ve dersleri siler değil, `85 Color Lab/ogrenilen_yedek/<tarih>` altına taşır; önce onay sorar. İsteğe bağlı: `85 Color Lab/ARRI_tarifleri.json` (kişinin kendi dosyası) varsa panel, tarifi olan look'ları bu bilgisayardaki kendi ARRI LUT'larından kurar.
+
 ## 85 Look Seti
 Stüdyo'da **MFY Special** grubunun içinde **85 Look Seti** sekmesi: 18 hazır look (Akşam Sofrası, Kış Sessizliği, Yaz Sokağı, Eski Mektup, Son Karar, Sabah Penceresi, Eski Albüm, Bahar Pikniği, Sonbahar Yürüyüşü, Zeytinlik, Çöl Vahası, Şeftali Bahçesi, Gül ve Zümrüt, Buz Mavisi, Pembe Şafak, Kül ve Ateş, Bakır ve Çelik, Kobalt Gece).
 - Her look panelin kendi araçlarıyla kurulur (eğri, doygunluk, renk ayrımı, renk tonu; 05–08 node'ları). **LUT dosyası pakette yok**, yalnız araç değerleri var; Resolve'a LUT klasörü eklenmez.

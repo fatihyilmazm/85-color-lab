@@ -565,9 +565,10 @@ def on_lut(E, P):
     if yol not in _LUTC:
         _LUTC[yol] = cube_fn(yol)
     L, g = _LUTC[yol], P["guc"]
+    temiz = bool(E.get("lut_temiz"))  # LUT kendi temizliğini taşıyor (kişinin ARRI'sinden pişen Look Seti): ikinci kez temizlenmez
 
     def f(r, g_, b):
-        o = look_temizle((r, g_, b), L(r, g_, b))
+        o = L(r, g_, b) if temiz else look_temizle((r, g_, b), L(r, g_, b))
         return r + g * (o[0] - r), g_ + g * (o[1] - g_), b + g * (o[2] - b)
     return f
 
