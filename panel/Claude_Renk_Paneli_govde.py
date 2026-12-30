@@ -189,10 +189,31 @@ def mfy_kutuphane():
     return out
 
 
+def ek_looklar():
+    """Kişisel look katmanı: KIT/ek_looklar.json = [{"id", "ad", "tarif", "deger"}] (deger: 3 × 141 sayı, 85 Look Seti ile aynı biçim). Dosya program
+    dosyası değildir: Güncelle'nin yazdığı ya da sildiği listede yoktur, o yüzden güncellemeden sonra da durur (30 Aralık: "güncelleye basınca güncellensin").
+    Kimliği 85 Look Seti'ndekiyle çakışan ya da biçimi bozuk kayıt atlanır."""
+    try:
+        with open(os.path.join(KIT, "ek_looklar.json"), encoding="utf-8") as fh:
+            L = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    var, out = {e["id"] for e in LS.STILLER}, []
+    for e in L if isinstance(L, list) else []:
+        try:
+            if (isinstance(e["id"], str) and isinstance(e["ad"], str) and e["id"] not in var and len(e["deger"]) == 3
+                    and all(len(v) == 141 for v in e["deger"])):
+                out.append(e)
+                var.add(e["id"])
+        except (KeyError, TypeError):
+            continue
+    return out
+
+
 def look_seti():
-    """85 Look Seti (paket): .cube dosyası yok; look, panelin araç değerleriyle kurulur (claude_renk_look_seti.py)."""
+    """85 Look Seti (paket): .cube dosyası yok; look, panelin araç değerleriyle kurulur (claude_renk_look_seti.py). Kişisel ek looklar (ek_looklar.json) aynı yoldan."""
     out = []
-    for e in LS.STILLER:
+    for e in list(LS.STILLER) + ek_looklar():
         E = dict(M.NOTR)
         E.update(id=e["id"], ad=e["ad"], kategori=LS.KATEGORI, kaynak="85 Look Seti", tarif=e.get("tarif", ""), etiket=e["ad"],
                  notlar="", lut_yol=os.path.join(KIT, "Look Seti", LS.anahtar(e)), kutuphane=True)  # yol yalnız anahtar: dosya yok
@@ -707,6 +728,24 @@ SL_GEL = [("s_siy", "Siyah", -50, 150, 1000.0, "siyah"), ("s_bey", "Beyaz", -250
 SL = SL_ANA + SL_GEL
 YORUM_ABONELIK, YORUM_CODEX, YORUM_YEREL, YORUM_CLAUDE, YORUM_CHATGPT = range(5)
 YORUM_LMSTUDIO = 5  # Yerel yapay zekâ: bu Mac'teki LM Studio (claude_renk_yerel_zeka)
+BAGLANTI = {"durum": "yok", "not": "", "bekleyen": None}  # yorumlayıcı bağlantısı: "claude" | "codex" | "codex_giris" (kurulu ama giriş yok) | "yok"
+
+
+def yorumlayici_bul():
+    """Yorumlayıcıyı kurulu araca göre seçer (30 Aralık, kullanıcı: "yerel açılmasın, direkt bağlama adımı gelsin"): Claude kuruluysa Claude aboneliği,
+    değilse ChatGPT ile giriş yapılmış Codex; ikisi de yoksa (YORUM_YEREL, "yok" ya da "codex_giris") ve panel bağlama adımını gösterir. (indeks, durum, not)."""
+    if AB.claude_yolu():
+        return YORUM_ABONELIK, "claude", ""
+    cx = CX.codex_yolu()
+    if cx:
+        try:
+            c = subprocess.run([cx, "login", "status"], capture_output=True, timeout=8, env=AB.temiz_ortam())
+            if b"ChatGPT" in (c.stdout or b"") + (c.stderr or b""):
+                return YORUM_CODEX, "codex", ""
+        except Exception:
+            pass
+        return YORUM_YEREL, "codex_giris", "Codex bu Mac'te kurulu ama ChatGPT hesabıyla giriş yapılmamış."
+    return YORUM_YEREL, "yok", "Bu Mac'te ne Claude ne Codex bulundu."
 
 ARACLAR = ["Kontrol raporu (bu klip)", "Timeline'ı tara: farklı duran klipler", "Sahneleri grupla (klip rengi verir)",
            "3 versiyon oluştur (karşılaştır)", "Claude bu kareye baksın, stil önersin", "Set/monitör LUT'u dışa aktar",
@@ -839,7 +878,9 @@ win = disp.AddWindow({"ID": WID, "WindowTitle": "85 Color Lab", "Geometry": [40,
                        "ToolTip": "İşaretlemediğin node'lara dokunmaz. Beyaz ve Işık 02 DENGE'yi yazar."})]),
         ]),
         ui.HGroup({"Weight": 0}, [ui.Label({"Text": "Yorumlayan", "Weight": 0, "MinimumSize": [80, 0]}),
-                                  ui.ComboBox({"ID": "yorum", "MinimumSize": [24, 0]})]),
+                                  ui.ComboBox({"ID": "yorum", "MinimumSize": [24, 0]}),
+                                  ui.Button({"ID": "baglan", "Text": "Bağla", "Weight": 0, "MinimumSize": [24, 0], "StyleSheet": IKINCIL,
+                                             "ToolTip": "Claude ya da ChatGPT (Codex) aboneliğini bağlar; bağlıysa bağlantıyı yeniden denetler."})]),
         ui.HGroup({"Weight": 0}, [ui.Label({"Text": "Üst akıl", "Weight": 0, "MinimumSize": [80, 0]}),
                                   ui.ComboBox({"ID": "yz_ust", "MinimumSize": [24, 0], "ToolTip": "Yönlendiren ve karar veren model: son bakış ve belgeden sahne planı. "
                                                "Otomatik: son bakışta Opus, plan Sonnet."}),
@@ -1191,7 +1232,13 @@ M.calisma_uzayi_fn = lambda: I["calisma"].CurrentIndex  # kontrast pivotu: çal�
 for y in ("Claude (abonelik)", "Codex (ChatGPT aboneliği)", "Yerel (çevrimdışı)",
           "Claude (API anahtarı · ücretli)", "ChatGPT (API anahtarı · ücretli)", "Yerel yapay zekâ (LM Studio)"):
     I["yorum"].AddItem(y)
-I["yorum"].CurrentIndex = YORUM_ABONELIK if AB.claude_yolu() else YORUM_YEREL
+_yb = yorumlayici_bul()
+I["yorum"].CurrentIndex = _yb[0]
+BAGLANTI.update(durum=_yb[1], **{"not": _yb[2]})
+try:
+    I["baglan"].Hidden = _yb[1] in ("claude", "codex")  # bağlıysa düğme görünmez
+except Exception:
+    pass
 for y in ("Bu klip", "Tüm klipler (timeline kopyasında)"):
     I["is_kapsam"].AddItem(y)
 for a_ in ARACLAR:
@@ -1948,7 +1995,7 @@ def lut_araclari(yol):
             pass
         for e in mfy_kutuphane_oku():
             DURUM["lut_arac"][os.path.basename(e["lut"])] = {"md5": e["md5"], "deger": e["deger"]}
-        for e in LS.STILLER:  # 85 Look Seti: dosya yok, md5 doğrulaması yok
+        for e in list(LS.STILLER) + ek_looklar():  # 85 Look Seti ve kişisel ek looklar: dosya yok, md5 doğrulaması yok
             DURUM["lut_arac"][LS.anahtar(e)] = {"md5": None, "deger": e["deger"]}
         for ad in DJI_YERLESIK.values():  # resmî DJI dosyası yokken yazılan eşdeğer .cube: dosya doğrulaması yok
             if ad in DURUM["lut_arac"]:
@@ -3398,10 +3445,17 @@ def notr_olc(px, kayik=False):
     return m[2] if m else None
 
 
+# Nötr yüzeyde sahnenin kendi renginden bırakılan pay (kayık sahne, sıcak ışık, diğer). 30 Aralık (kullanıcı: "beyaz ayarını tam oturtmuyor",
+# "beyazlar, griler doğru kalsın"): eski 0,45 / 0,65 / 0,33 idi; sıcak ışığın bir kısmı (gün batımı, tungsten) bilerek kalır.
+WB_KALAN = (0.45, 0.45, 0.15)
+WB_IZ = {}  # son beyaz dengesi çözümünün hedefi: {"hedef": kanal başına kalacak sapma, "sinir", "kayik"}
+
+
 def beyaz_dengesi(sahne, yuz, cevir, ekran):
     """02 DENGE için kanal kaymaları. Yalnız nötr yüzeylere bakar, sınırlıdır ve teni çizgisinden uzaklaştıramaz.
     Sıcak ışık çoğunlukla sahnenin kendi ışığıdır: üçte biri, soğuk ya da yeşil sapmanın üçte ikisi düzeltilir."""
     S = {"wb": [0.0, 0.0, 0.0], "poz": 0.0}
+    WB_IZ.clear()
     bak = lambda px, wb: _benzet(px, _denge_cdl(dict(S, wb=wb), ekran), cevir)
     once = ten_olc(bak(yuz, S["wb"]))
     # Gri/beyaz yüzey yok ve yüz doğal tenin iki katı doygunsa ışık bütün sahneyi boyamıştır
@@ -3410,9 +3464,10 @@ def beyaz_dengesi(sahne, yuz, cevir, ekran):
     if not n:
         return (ten_dengesi(once, lambda wb: ten_olc(bak(yuz, wb)), ekran) if once else S["wb"]), False
     cb, cr, y0 = _renk(n)
-    kalan = 0.45 if kayik else 0.65 if 115 < math.degrees(math.atan2(cr, cb)) % 360.0 < 180 else 0.33
+    kalan = WB_KALAN[0] if kayik else WB_KALAN[1] if 115 < math.degrees(math.atan2(cr, cb)) % 360.0 < 180 else WB_KALAN[2]
     hedef = [(v - y0) / y0 * kalan for v in n]
     sinir = (0.35 if ekran else 0.03) * (2 if kayik else 1)
+    WB_IZ.update(hedef=hedef, sinir=sinir, kayik=kayik)  # kur(): bitmiş karedeki ölçüm bu hedefle karşılaştırılır
     wb = [0.0, 0.0, 0.0]
     for _ in range(6):
         y = max(M.luma(*n), 1e-3)
@@ -3599,6 +3654,20 @@ def referans_siyah(K, d_s, d_o, kid, item):
     return kod_
 
 
+def ayar_adimlari_yaz(adimlar, en_iyi, geri):
+    """Günlük satırı: ayar denemelerinin her adımı (ten sapması, Parade ucu taşması, ışığın hedefe uzaklığı, puan) ve hangi halin kaldığı."""
+    parcalar = []
+    for a in adimlar:
+        o = [f"ten {a['sapma']:+.0f}°"] if a["ten_var"] else []
+        o += ["uçta taşma"] if a["tasan"] else []
+        o += [f"ışık {a['isik']:+.2f} durak"] if abs(a["isik"]) >= 0.02 else []
+        parcalar.append(f"{a['no']}) " + (", ".join(o) if o else "tam oturdu") + f" (puan {a['puan']:.1f})")
+    son = adimlar[-1]
+    sonuc = (f"; son deneme ({son['no']}.) daha kötüydü, en iyi hal ({en_iyi['no']}. deneme) geri yazıldı" if geri
+             else f"; son hal ({son['no']}. deneme) kaldı")
+    return " · ".join(parcalar) + sonuc
+
+
 def otomatik_duzelt(item=None, sessiz=False, E=None, P=None, k=None, yuzler=None, ref=None, ek=0.0, poz=None):
     """Son node: 01–08 açıkken grafiği okur, teni 123° çizgisine (08) oturtur, siyah ve beyaz çizgilerini ölçer, 11 PARLAKLIK'a TEK işlem
     olarak son ışık ayarını yazar ve sonucu ölçer. Gerçek ağaçta bu ayar Primaries'te (Slope ve Offset, seviye_cdl) yapılır; eğri ve Soft
@@ -3627,6 +3696,20 @@ def otomatik_duzelt(item=None, sessiz=False, E=None, P=None, k=None, yuzler=None
     toplam_durak = 0.0
     pay = [0.0, 0.0]
     dal = dal_nodelari(g)
+    adimlar, en_iyi, geri_yazildi = [], None, False  # ayar denemeleri: her adımın ölçümü ve puanı; deneme hakkı bitince son hal değil EN İYİ hal kalır
+
+    def yaz_(ten_, c_, uc_, teal_):
+        """Ten döndürmesi, çıkış ayarı ve NR'yi Resolve'a yazar; deneme ve en iyi hale dönüş aynı yolu kullanır. Çıkış kodu ya da None/False."""
+        nonlocal g
+        PT_ = dict(PL, ten_oto=ten_, **teal_)
+        if gt:  # ten düzeltmesi, çıkış eğrisi ve NR tek yazımda
+            tamam_ = arac_yaz(item, {X.AGAC[0]: {"nr": round(nr * PL["nr"], 1)}, **look_degeri(E, PT_), **cikis_degeri(c_)})
+            g = item.GetNodeGraph(1)
+        else:
+            cikis_lut(*c_[2:])
+            tamam_ = lut_koy(g, 8, look_lutleri(look, E, PT_)["08"])
+        return tamam_ and cikis_yaz(item, g, c_, uc_)
+
     try:
         for i in dal.values():
             g.SetNodeEnabled(i, False)
@@ -3660,14 +3743,7 @@ def otomatik_duzelt(item=None, sessiz=False, E=None, P=None, k=None, yuzler=None
             ps, py = dondur(ham_s), dondur(ham_y)
             c, hedef, kaynak = cikis_hesapla(ps + py, ten_olc(py) if ten else None, ref, duzelt, ek, pay)
             c = [round(v, 5) for v in c]
-            PT = dict(PL, ten_oto=ten_oto, **teal_ek)
-            if gt:  # ten düzeltmesi, çıkış eğrisi ve NR tek yazımda
-                tamam = arac_yaz(item, {X.AGAC[0]: {"nr": round(nr * PL["nr"], 1)}, **look_degeri(E, PT), **cikis_degeri(c)})
-                g = item.GetNodeGraph(1)
-            else:
-                cikis_lut(*c[2:])
-                tamam = lut_koy(g, 8, look_lutleri(look, E, PT)["08"])
-            kod = tamam and cikis_yaz(item, g, c, uc_ham)
+            kod = yaz_(ten_oto, c, uc_ham, teal_ek)
             if not kod:
                 raise RuntimeError("son node yazılamadı")
             dinlen(0.15)
@@ -3679,28 +3755,64 @@ def otomatik_duzelt(item=None, sessiz=False, E=None, P=None, k=None, yuzler=None
             sapma = ten_h - t_["aci"] if (t_ and not katman_nodlari()) else 0.0  # ortak look ten döndüremez: döngü boşa dönmesin
             tasan = [son["uc"][0] * 1023 < 0.5, son["uc"][1] * 1023 > 1022.5] if son["uc"] else [False, False]
             acildi = False
-            if gt and poz is not None and _ < 2:  # son tur ölçülmeden yazılmasın
-                gi_, he_, or_ = isik_hedefi(s_ + y_, t_, ref)
-                tv_ = sorted(max(p_) for p_ in s_ + y_)[int(0.998 * (len(s_ + y_) - 1))] if s_ + y_ else 1.0
-                dur_ = isik_durak(gi_, he_, or_, tv_)
-                if dur_:
-                    poz.update(_poz_ekle(poz, dur_, k == K_REC709))
-                    if not _denge_yaz(item, poz, k == K_REC709):
-                        raise RuntimeError("02 DENGE yazılamadı")
-                    toplam_durak += dur_
-                    acildi = True
-                    g.SetNodeEnabled(son_node(g), False)  # seviye yeni görüntüye göre: 11 kapalıyken yeniden ölç
-                    dinlen(0.15)
-                    kare_ = kare_oku(uclar=True)
-                    if kare_:
-                        kare = kare_
-                        ham_s, ham_y = _pikseller(kare, sahne), _pikseller(kare, yuz)
-                        uc_ham = tuple(kare[3]) if kare[3] else (0.0, 1.0)
+            dur_ = 0.0  # bu halde ışığın hedefe uzaklığı (durak); son turda yalnız puana girer, yazılmaz
+            if gt and poz is not None:
+                try:
+                    gi_, he_, or_ = isik_hedefi(s_ + y_, t_, ref)
+                    tv_ = sorted(max(p_) for p_ in s_ + y_)[int(0.998 * (len(s_ + y_) - 1))] if s_ + y_ else 1.0
+                    dur_ = isik_durak(gi_, he_, or_, tv_)
+                except Exception:
+                    if _ < 2:
+                        raise
+                    dur_ = 0.0
+            # Bu denemenin puanı (düşük iyi): ten sapması (3° = 1), Parade ucu taşması (her uç 1), ışığın hedefe uzaklığı (0,12 durak = 1).
+            # Sonradan yapılan ayar ölçüyü kötüleştirirse deneme hakkı bitince SON hal değil bu puanı en düşük EN İYİ hal kalır (kullanıcı, 30 Aralık).
+            adim_ = {"no": _ + 1, "puan": abs(sapma) / 3.0 + sum(1 for t__ in tasan if t__) + abs(dur_) / 0.12, "ten_var": bool(t_),
+                     "sapma": sapma, "tasan": any(tasan), "isik": dur_, "ten": ten_oto, "c": list(c), "uc": uc_ham, "teal": dict(teal_ek),
+                     "poz": copy.deepcopy(poz) if poz is not None else None, "durak": toplam_durak}
+            adimlar.append(adim_)
+            if en_iyi is None or adim_["puan"] < en_iyi["puan"] - 1e-9:
+                en_iyi = adim_
+            if dur_ and gt and poz is not None and _ < 2:  # son tur ölçülmeden yazılmasın
+                poz.update(_poz_ekle(poz, dur_, k == K_REC709))
+                if not _denge_yaz(item, poz, k == K_REC709):
+                    raise RuntimeError("02 DENGE yazılamadı")
+                toplam_durak += dur_
+                acildi = True
+                g.SetNodeEnabled(son_node(g), False)  # seviye yeni görüntüye göre: 11 kapalıyken yeniden ölç
+                dinlen(0.15)
+                kare_ = kare_oku(uclar=True)
+                if kare_:
+                    kare = kare_
+                    ham_s, ham_y = _pikseller(kare, sahne), _pikseller(kare, yuz)
+                    uc_ham = tuple(kare[3]) if kare[3] else (0.0, 1.0)
             if abs(sapma) < 3 and not any(tasan) and not acildi:
                 break
             pay = [p_ + 0.012 * t__ for p_, t__ in zip(pay, tasan)]
             if abs(sapma) >= 3:
                 ten_oto = min(14.0, max(-14.0, ten_oto + sapma))
+        son_adim = adimlar[-1] if adimlar else None
+        if son_adim is not None:
+            ten_oto, c = son_adim["ten"], son_adim["c"]  # kayıt Resolve'a gerçekten yazılan hali söylesin (deneme sonu ayarı değil)
+        if en_iyi is not None and son_adim is not en_iyi and en_iyi["puan"] < son_adim["puan"] - 0.15:
+            # Son deneme ölçüyü kötüleştirmişti: en iyi deneme hali geri yazılır (02 DENGE pozlaması dahil) ve yeniden ölçülür
+            if poz is not None and en_iyi["poz"] is not None:
+                poz.clear()
+                poz.update(en_iyi["poz"])
+                if not _denge_yaz(item, poz, k == K_REC709):
+                    raise RuntimeError("02 DENGE yazılamadı")
+                toplam_durak = en_iyi["durak"]
+            kod = yaz_(en_iyi["ten"], en_iyi["c"], en_iyi["uc"], en_iyi["teal"])
+            if not kod:
+                raise RuntimeError("son node yazılamadı")
+            ten_oto, c = en_iyi["ten"], en_iyi["c"]
+            dinlen(0.15)
+            kare = kare_oku(uclar=True) or (*thumb_ham(tl), None)
+            s_, y_ = _pikseller(kare, sahne), _pikseller(kare, yuz)
+            t_ = ten_olc(y_) if ten else None
+            Y = sorted(M.luma(*p) for p in s_ + y_)
+            son = {"ten": t_, "orta": Y[len(Y) // 2], "uc": kare[3]}
+            geri_yazildi = True
     except Exception as e:
         cikis_yaz(item, g, onceki)
         log(f"Son node ölçülemedi ({e}); önceki çıkış eğrisi duruyor.")
@@ -3719,6 +3831,8 @@ def otomatik_duzelt(item=None, sessiz=False, E=None, P=None, k=None, yuzler=None
         kayit["E"] = E
     kur_yaz(item, kayit)
     DURUM["lut_imza"].pop(kid, None)
+    if adimlar and (len(adimlar) > 1 or geri_yazildi) and (not sessiz or geri_yazildi):
+        log(f"Ayar denemeleri · {klip_adi(item)}: " + ayar_adimlari_yaz(adimlar, en_iyi, geri_yazildi) + ".")
     if not sessiz:
         uc = f"Parade {son['uc'][0] * 1023:.0f}–{son['uc'][1] * 1023:.0f}, " if son["uc"] else ""
         ten_ = f"yüz {son['ten']['luma'] * 1023:.0f} ve {son['ten']['aci']:.0f}°, " if son["ten"] else ""
@@ -3929,6 +4043,7 @@ def _seviye_sabitle_ic(item, g, kid, no, tl_, en_cok, oranlar, konum):
     adim = 3.0  # en koyu 0'a kırpılıyorsa Offset'i bu kadar kod artır, her seferinde iki katı
     n_tur = en_cok  # en çok bu kadar yazım (Hızlı modda 3, kullanıcı: "max 3 kez")
     orta_k = None
+    en_iyi_ = None  # (hata, tur, yazılan cdl, uçlar): deneme hakkı bitince son yazım değil hedefe EN YAKIN yazım kalır (kullanıcı, 30 Aralık)
     for tur_ in range(n_tur):
         if durdur_():
             return "durduruldu", None, None
@@ -3951,6 +4066,10 @@ def _seviye_sabitle_ic(item, g, kid, no, tl_, en_cok, oranlar, konum):
         iz.append((tur_, round(s_, 4), round(o_ * 1023, 2), round(uc[0], 2), round(uc[1], 2)))
         tam_ = alt_lo_ <= uc[0] < alt_hi_ and uc[1] <= H_ + 0.5 and (uc[1] > H_ - 0.5 or durum == "kisitli")
         yakin_ = alt_lo_ <= uc[0] <= alt_yk_ and H_ - 3.0 <= uc[1] <= H_ + 0.5  # Resolve'un ucu birkaç kod oynatabildiği klipler: Parade yine 1–1022 içinde
+        hata_ = (max(0.0, alt_lo_ - uc[0]) + max(0.0, uc[0] - alt_hi_) + max(0.0, uc[1] - H_ - 0.5)
+                 + (0.0 if durum == "kisitli" else max(0.0, H_ - 0.5 - uc[1])) + (3.0 if uc[0] < 0.5 else 0.0))  # hedef aralığın dışında kalan kod; 0'a kırpılan uç ölçülemez, cezalı
+        if en_iyi_ is None or hata_ < en_iyi_[0] - 1e-9:
+            en_iyi_ = (hata_, tur_, dict(cdl), uc, orta_k)
         if tam_ or (tur_ == n_tur - 1 and yakin_):
             DURUM.setdefault("sabit", {})[kid] = True
             return durum, uc, _orta_kare(oku, orta_k, uc)
@@ -3967,6 +4086,29 @@ def _seviye_sabitle_ic(item, g, kid, no, tl_, en_cok, oranlar, konum):
             o2 = A_ - s2 * (uc[0] / 1023.0)
             s_, o_ = round(s2 * s_, 5), round(s2 * o_ + o2, 5)
         cdl = {"s": [s_] * 3, "o": [o_] * 3, "p": 1.0, "sat": 1.0}
+    if en_iyi_ is not None and en_iyi_[1] != tur_ and en_iyi_[0] + 0.5 < hata_:
+        # Son yazım ölçüyü kötüleştirmişti: hedefe en yakın deneme geri yazılır ve yeniden ölçülür (iz: "geri")
+        iz.append(("geri", en_iyi_[1], round(en_iyi_[3][0], 2), round(en_iyi_[3][1], 2), round(uc[0], 2), round(uc[1], 2)))
+        if durdur_():
+            return "durduruldu", None, None
+        if cdl_yaz(item, no, en_iyi_[2]):
+            dinlen(0.15)
+            olc2 = {}
+            for oran in sorted(okunacak, key=lambda o_: o_ != konum[0]):
+                k_ = oku(oran)
+                if k_ and k_[3]:
+                    olc2[oran] = k_
+            if olc2:
+                ilk2 = next(iter(olc2.values()))
+                uc2 = ((olc2.get(f_lo) or ilk2)[3][0] * 1023, (olc2.get(f_hi) or ilk2)[3][1] * 1023)
+                orta2 = olc2.get(0.5) or orta_k
+                iz.append(("geri_olcum", round(uc2[0], 2), round(uc2[1], 2)))
+                tam2 = alt_lo_ <= uc2[0] < alt_hi_ and uc2[1] <= H_ + 0.5 and (uc2[1] > H_ - 0.5 or durum == "kisitli")
+                yakin2 = alt_lo_ <= uc2[0] <= alt_yk_ and H_ - 3.0 <= uc2[1] <= H_ + 0.5
+                if tam2 or yakin2:
+                    DURUM.setdefault("sabit", {})[kid] = True
+                    return durum, uc2, _orta_kare(oku, orta2, uc2)
+                return "tutmadi", uc2, _orta_kare(oku, orta2, uc2)
     return "tutmadi", uc, _orta_kare(oku, orta_k, uc) if uc else None
 
 
@@ -3981,7 +4123,19 @@ def seviye_sabitle(item, en_cok=5, coklu=None):
             coklu = en_cok >= 5 and DURUM.get("bitir_ara") != klip_kimlik(item) and DURUM.get("parade_coklu", True)
         except Exception:
             coklu = False
+    DURUM["sabit_iz"] = []
     r_ = _seviye_sabitle(item, en_cok, bool(coklu))
+    try:  # ayar denemelerinin adımları günlüğe (kullanıcı, 30 Aralık): ikiden çok yazım gerektiyse ya da en iyi hal geri yazıldıysa
+        iz_ = DURUM.get("sabit_iz") or []
+        ad_ = [x for x in iz_[1:] if isinstance(x[0], int)]
+        gr_ = [x for x in iz_ if x and x[0] == "geri"]
+        if r_ and (gr_ or len(ad_) >= 3):
+            gm_ = [x for x in iz_ if x and x[0] == "geri_olcum"]
+            log(f"Parade sabitleme · {klip_adi(item)}: " + " · ".join(f"{x[0] + 1}) {x[3]:.0f}–{x[4]:.0f}" for x in ad_)
+                + (f"; son deneme ({gr_[0][4]:.0f}–{gr_[0][5]:.0f}) hedefe en yakın olan {gr_[0][1] + 1}. denemeden ({gr_[0][2]:.0f}–{gr_[0][3]:.0f}) kötüydü, o geri yazıldı"
+                   + (f" ({gm_[0][1]:.0f}–{gm_[0][2]:.0f})" if gm_ else "") if gr_ else "; son deneme kaldı") + ".")
+    except Exception:
+        pass
     try:  # Kullanıcı (19 Aralık): pencere gibi küçük aşırı parlak/koyu küme algılandıysa söylenir (aynı klipte aynı not bir kez)
         kid_, pn_ = klip_kimlik(item), (DURUM.get("pencere") or {}).get(klip_kimlik(item)) or []
         if r_ and pn_ and DURUM.setdefault("pencere_bildirildi", {}).get(kid_) != pn_:
@@ -4772,6 +4926,130 @@ def panel_kodu():
     return [STILLER[secili_stil()]["id"], DURUM["kar"], round(DURUM["kar_t"], 2)]
 
 
+WB_KABUL = 0.012  # bitmiş karede nötr yüzeyin hedeften sapması (kanal başına, parlaklığa oranla) bunun altındaysa beyaz dengesi oturmuş sayılır
+
+
+def wb_dogrula(item, S, ekran, yer_s):
+    """Beyaz dengesi (02 DENGE) yazıldıktan sonra, STİL HENÜZ YOKKEN bitmiş karede nötr yüzeyin rengini ölçer ve beyaz_dengesi'nin hedefiyle karşılaştırır
+    (kullanıcı, 30 Aralık: "beyaz ayarını tam oturtmadan ilerliyor"). Hedefin dışındaysa en çok 2 düzeltme yazar; her adımın sapması saklanır ve deneme
+    bitince son hal değil sapması en küçük hal kalır. Dönen: (S, adımlar). Nötr yüzey ya da hedef yoksa ve ölçüm olmazsa S aynen döner."""
+    iz = dict(WB_IZ)
+    if not iz.get("hedef"):
+        return S, []
+    adimlar, en_iyi, S_, canli = [], None, S, S  # canli: Resolve'daki 02 DENGE'nin şimdiki hali
+    for tur in range(3):
+        dinlen(0.15)
+        kare = kare_oku()
+        n = notr_olc(_pikseller(kare, yer_s), iz["kayik"]) if kare else None
+        if not n:
+            break
+        y = max(M.luma(*n), 1e-3)
+        fark = [iz["hedef"][i] - (n[i] - y) / y for i in range(3)]
+        a = {"no": tur + 1, "e": max(abs(v) for v in fark), "S": S_}
+        adimlar.append(a)
+        if en_iyi is None or a["e"] < en_iyi["e"] - 1e-9:
+            en_iyi = a
+        if a["e"] < WB_KABUL or tur == 2:
+            break
+        wb = [S_["wb"][i] + fark[i] * (1.0 if ekran else 0.6 * y) for i in range(3)]
+        ort = sum(LUMA_K[i] * wb[i] for i in range(3))
+        wb = [min(iz["sinir"], max(-iz["sinir"], v - ort)) for v in wb]
+        S_ = dict(S_, wb=wb)
+        if not _denge_yaz(item, S_, ekran):
+            break
+        canli = S_
+    secilen = en_iyi["S"] if en_iyi is not None else S
+    if secilen is not canli:  # son yazım ölçülemedi ya da ölçüyü kötüleştirdi: ölçülmüş en iyi hal geri yazılır
+        _denge_yaz(item, secilen, ekran)
+        if adimlar:
+            adimlar[-1]["geri"] = en_iyi["no"]
+    return secilen, adimlar
+
+
+# Renk koruma (30 Aralık, kullanıcı "Evet": "beyazlar, griler ve ten doğru kalsın, look yalnız geri kalanı boyasın"): stil yazıldıktan sonra AYNI karede
+# stil öncesi ve sonrası karşılaştırılır; gri/beyaz yüzeylerin renk kayması, ten açısı ve ten doygunluğu sınırı aşarsa stilin gücü düşürülür.
+RENK_KORU = {"notr": 0.05, "ten_aci": 10.0, "ten_doy": (0.6, 1.7)}
+RENK_KORU_GUC = (0.8, 0.6, 0.45)  # sınır aşılırsa stil gücü bu çarpanlarla denenir (en düşük %45: stil tümden kapanmasın)
+RENK_KORU_KAPALI = "renk_koru_kapali.txt"  # KIT'te bu dosya varsa koruma çalışmaz
+
+
+def renk_koruma_olc(once, sonra, yuz_once=None, yuz_sonra=None):
+    """Aynı karenin stil öncesi ve sonrası piksel listeleri (aynı yerler). Dönen: (nötr kayma, ten açı kayması °, ten doygunluk oranı, nötr piksel sayısı).
+    Nötr: stil öncesi doygunluğu <= 0,10 ve parlaklığı 0,20–0,90 olan pikseller; kayma = (Cb, Cr) uzaklığının parlaklığa oranının ortancası."""
+    N = []
+    for p0, p1 in zip(once, sonra):
+        if 0.20 <= M.luma(*p0) <= 0.90 and (max(p0) - min(p0)) / max(max(p0), 0.05) <= 0.10:
+            cb0, cr0, _ = _renk(p0)
+            cb1, cr1, y1 = _renk(p1)
+            N.append(math.hypot(cb1 - cb0, cr1 - cr0) / max(y1, 0.1))
+    notr = sorted(N)[len(N) // 2] if len(N) >= 40 else None
+    t0, t1 = (ten_olc(yuz_once), ten_olc(yuz_sonra)) if yuz_once and yuz_sonra else (None, None)
+    aci = abs((t1["aci"] - t0["aci"] + 180.0) % 360.0 - 180.0) if t0 and t1 else None
+    oran = (t1["doy"] / max(t1["luma"], 0.05)) / max(t0["doy"] / max(t0["luma"], 0.05), 1e-3) if t0 and t1 else None
+    return notr, aci, oran, len(N)
+
+
+def renk_koruma_puani(notr, aci, oran):
+    """Sınırın kaç katı (1 = sınırda, 1'den büyük = aşıldı); ölçülemeyen kalem hesaba girmez."""
+    p = [0.0]
+    if notr is not None:
+        p.append(notr / RENK_KORU["notr"])
+    if aci is not None:
+        p.append(aci / RENK_KORU["ten_aci"])
+    if oran is not None:
+        lo, hi = RENK_KORU["ten_doy"]
+        p.append(lo / max(oran, 1e-3) if oran < lo else oran / hi if oran > hi else 0.0)
+    return max(p)
+
+
+def renk_koru(item, E, P, k, kare0, yer_s, yer_y, sessiz):
+    """Stil yazıldıktan sonra çağrılır; kare0 stilden önceki karedir. Gri/beyaz ve ten sınırı aşılırsa stil gücünü RENK_KORU_GUC çarpanlarıyla düşürüp yeniden
+    ölçer, sınırı sağlayan ilk halde durur; sağlamazsa puanı en düşük hal kalır (son hal değil). Dönen: kurulumun devam edeceği P."""
+    try:
+        once_s, once_y = _pikseller(kare0, yer_s), _pikseller(kare0, yer_y)[:700]
+
+        def olc(P_):
+            dinlen(0.15)
+            k1 = kare_oku()
+            if not k1:
+                return None
+            n_, a_, o_, ns_ = renk_koruma_olc(once_s, _pikseller(k1, yer_s), once_y, _pikseller(k1, yer_y)[:700])
+            return renk_koruma_puani(n_, a_, o_), n_, a_, o_, ns_
+
+        r0 = olc(P)
+        if r0 is None:
+            return P
+        adimlar = [(1.0, P, r0)]
+        if r0[0] > 1.0:
+            for f in RENK_KORU_GUC:
+                P2 = dict(P, guc=round(P.get("guc", 1.0) * f, 4))
+                g_ = item.GetNodeGraph(1)
+                if not klibe_uygula(item, P=P2, kamera=k, sessiz=True, E=E, mevcut_agac=g_, yedekli=True, olcum=False):
+                    break
+                r2 = olc(P2)
+                if r2 is None:
+                    break
+                adimlar.append((f, P2, r2))
+                if r2[0] <= 1.0:
+                    break
+            en_iyi = min(adimlar, key=lambda a_: a_[2][0])
+            if en_iyi is not adimlar[-1]:  # son deneme en iyisi değil: en iyi hal geri yazılır
+                klibe_uygula(item, P=en_iyi[1], kamera=k, sessiz=True, E=E, mevcut_agac=item.GetNodeGraph(1), yedekli=True, olcum=False)
+        else:
+            en_iyi = adimlar[0]
+        r = en_iyi[2]
+        DURUM.setdefault("renk_koru", {})[klip_kimlik(item)] = en_iyi[0]
+        if len(adimlar) > 1 or not sessiz:
+            ol = lambda a_: ("nötr %.3f" % a_[1] if a_[1] is not None else "nötr ölçülemedi") + (", ten %.0f°" % a_[2] if a_[2] is not None else "")
+            log(f"Renk koruma · {klip_adi(item)}: " + " → ".join(f"stil %{round(f * 100)}: {ol(a_)} (sınırın {a_[0]:.1f} katı)" for f, _, a_ in adimlar)
+                + (f"; sınır aşıldığı için stil gücü %{round(en_iyi[0] * 100)}'e indi." if en_iyi[0] < 1.0 else "; sınır içinde, stil gücü aynen.")
+                + (" Sınır yine de aşık kaldı (look bu karede gri ya da teni boyuyor), gözle kontrol et." if r[0] > 1.0 else ""))
+        return en_iyi[1]
+    except Exception as e:
+        log(f"Renk koruma denetlenemedi ({type(e).__name__}: {e}); stil olduğu gibi kaldı.")
+        return P
+
+
 def kur(item, E=None, P=None, k=None, ref=None, g=None, yedek=True, sessiz=False, bekledi=False, S_ortak=None, iskelet=None):
     """Klibi sıfırdan kurar: kamera dönüşümü → nötr yüzeyden beyaz dengesi → yüzden pozlama (02 DENGE) → look katmanı →
     son node (yalnız Primaries seviye ayarı; yüz/orta ton ışığı 02'de). Önceki klipten ya da klibin eski renginden hiçbir ölçü taşımaz. Tamamsa "" döner.
@@ -4809,7 +5087,12 @@ def kur(item, E=None, P=None, k=None, ref=None, g=None, yedek=True, sessiz=False
     DURUM["drt"].pop((kid, k), None)
     if isinstance(iskelet, dict) and iskelet:
         DURUM["arac"][kid] = dict(iskelet)
-    g = g or agac(item, deger=arac_degerleri(item, E, M.p_lut(P), k, I["calisma"].CurrentIndex, I["drt"].CurrentIndex) if X.var() else None)
+    # Sıra (30 Aralık, kullanıcı: "önce kursun, ışık ayarını, beyaz ayarını yapsın, sonra stili versin"): sıfırdan kurulan klipte ağaç ve kamera
+    # dönüşümü STİLSİZ (look node'ları nötr) kurulur, beyaz dengesi ve ışık (02 DENGE) bu halde ölçülüp yazılır, stil (ARRI karışımı ya da
+    # Bu Mac'in LUT'u dahil) bunlardan SONRA uygulanır. Toplu işte gelen hazır ağaç (g) ve iskelet kurulumları aynen eski gibi.
+    stilsiz = not g and not iskelet
+    E_ilk = dict(M.NOTR, id=str(E.get("id", "")) + "_stilsiz", ad=E.get("ad", ""), kategori=E.get("kategori", ""), lut_yol=None) if stilsiz else E
+    g = g or agac(item, deger=arac_degerleri(item, E_ilk, M.p_lut(P), k, I["calisma"].CurrentIndex, I["drt"].CurrentIndex) if X.var() else None)
     if not g:
         return "node düzeni kurulamadı"
     gt = gercek(g)
@@ -4823,7 +5106,7 @@ def kur(item, E=None, P=None, k=None, ref=None, g=None, yedek=True, sessiz=False
     if not cdl_yaz(item, 2, NOTR_CDL):
         return "02 DENGE yazılamadı"
     DURUM.pop("look_neden", None)
-    if not klibe_uygula(item, P=P, kamera=k, sessiz=True, E=E, mevcut_agac=g, yedekli=True, olcum=False):
+    if not klibe_uygula(item, P=P, kamera=k, sessiz=True, E=E_ilk, mevcut_agac=g, yedekli=True, olcum=False):
         return "look yazılamadı" + (f" ({DURUM['look_neden']})" if DURUM.get("look_neden") else "")
     if iskelet == "kur":
         return ""
@@ -4878,10 +5161,30 @@ def kur(item, E=None, P=None, k=None, ref=None, g=None, yedek=True, sessiz=False
         DURUM["ders_kamera"][kid] = ders_ayari_k(k)
     if not uygun() or not _denge_yaz(item, S, ekran):
         return "02 DENGE yazılamadı"
+    wb_adim = []
+    if stilsiz and gt and not S_ortak and notr_var and WB_IZ.get("hedef"):  # stil gelmeden önce: bitmiş karede ölç, tutmadıysa düzelt, en iyi hal kalsın
+        try:
+            S, wb_adim = wb_dogrula(item, S, ekran, yer_s)
+            wb = S["wb"]
+        except Exception as e:
+            log(f"Beyaz dengesi ölçüyle doğrulanamadı ({type(e).__name__}: {e}); ilk yazılan değer duruyor.")
     DURUM.setdefault("ilk_S", {})[kid] = dict(S)  # toplu iş: grubun ortak kararı (sonraki ince ayarlardan önceki hal)
     DURUM.setdefault("adim", {})[kid] = {"wb": S["wb"], "poz": S["poz"], "kon": S.get("kon", 1.0), "gam": S.get("gam", 1.0), "sat": S.get("sat", 1.0),
                                          "ys": 0, "yi": 0, "lut": True, "look": True}
     DURUM.setdefault("bu_oturum", {})[kid] = zevk
+    if stilsiz:  # beyaz dengesi ve ışık yazıldı: stil şimdi, en son (son ölçüm ve ten kapanışı stilin üstünde yapılır)
+        g = item.GetNodeGraph(1)
+        DURUM.pop("look_neden", None)
+        kare_oncesi = None
+        if gt and not ref and not os.path.exists(os.path.join(KIT, RENK_KORU_KAPALI)):
+            dinlen(0.15)
+            kare_oncesi = kare_oku()  # stilsiz kare: stilin gri/beyazı ve teni boyayıp boyamadığı aynı karede karşılaştırılır
+        if not klibe_uygula(item, P=P, kamera=k, sessiz=True, E=E, mevcut_agac=g, yedekli=True, olcum=False):
+            return "look yazılamadı" + (f" ({DURUM['look_neden']})" if DURUM.get("look_neden") else "")
+        g = item.GetNodeGraph(1)
+        if kare_oncesi:
+            P = renk_koru(item, E, P, k, kare_oncesi, yer_s, yer_y if yuz else [], sessiz)
+            g = item.GetNodeGraph(1)
     if ref and not ref.get("ortak"):
         for tur_ in (True, False):
             E = referans_look(g, n, E, ref, yuzler, P, tur_)
@@ -4892,7 +5195,12 @@ def kur(item, E=None, P=None, k=None, ref=None, g=None, yedek=True, sessiz=False
         log(f"{klip_adi(item)} · {KAMERALAR[k]}{' (fotoğraf)' if foto_mu(item) else ''} · {len(yuzler) if yuz else 'yüz yok'}{' yüz' if yuz else ''} · beyaz dengesi "
             + ("gri/beyaz yüzeyden" if notr_var else "değişmedi (nötr yüzey yok)")
             + (f" R {wb[0]:+.3f} B {wb[2]:+.3f}" if any(wb) else "")
-            + (f" · pozlama {S['poz'] / 0.0733:+.1f} stop" if S["poz"] else "") + (f" · gamma {S['gam']:.2f}" if S.get("gam", 1) != 1 else ""))
+            + (f" · pozlama {S['poz'] / 0.0733:+.1f} stop" if S["poz"] else "") + (f" · gamma {S['gam']:.2f}" if S.get("gam", 1) != 1 else "")
+            + (f" · stil ({E['ad']}) bunlardan sonra uygulandı" if stilsiz else ""))
+        if wb_adim and (len(wb_adim) > 1 or wb_adim[0]["e"] >= WB_KABUL):
+            log(f"Beyaz dengesi ölçümü · {klip_adi(item)}: " + " → ".join(f"{a_['no']}. ölçüm: hedeften %{a_['e'] * 100:.1f} sapma" for a_ in wb_adim)
+                + (f"; son deneme daha kötüydü, {wb_adim[-1]['geri']}. denemenin hali geri yazıldı." if wb_adim[-1].get("geri") else
+                   "; oturdu." if wb_adim[-1]["e"] < WB_KABUL else "; tam oturmadı (en iyi hal kaldı)."))
     poz_ = None if S_ortak or not gt else DURUM["adim"][kid]  # grup üyesi pozlamayı grubun ilk klibinden alır
     if (ref or I["oto"].Checked) and not otomatik_duzelt(item, sessiz=sessiz, E=E, P=P, k=k, yuzler=yuzler if yuz else [], ref=ref, poz=poz_):
         return "son ölçüm ve ten kapanışı yazılamadı"
@@ -10159,12 +10467,155 @@ def tarz_degisti(ev=None):
         log("  DENEME: gerçek Resolve'da henüz denenmedi, önce kopya timeline'da dene. Ten açısı klip başına düzeltilmez (look ortak); Glow/Gren yok.")
 
 
+CLAUDE_BAGLA = """#!/bin/bash
+clear
+echo "85 Color Lab · Claude bağlama"
+echo
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+if command -v claude >/dev/null 2>&1; then
+  echo "Claude zaten kurulu: $(command -v claude)"
+else
+  echo "Claude Code resmî kurulum komutu çalışıyor (https://claude.ai/install.sh) ..."
+  if ! curl -fsSL https://claude.ai/install.sh | bash; then
+    echo; echo "Kurulum olmadı. https://code.claude.com/docs/en/setup adresindeki adımlara bak, sonra panelde Bağla'ya yeniden bas."
+    read -n 1 -p "Kapatmak için bir tuşa bas"; exit 1
+  fi
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+echo
+echo "Şimdi Claude açılacak. Giriş istenirse Claude aboneliğinle giriş yap."
+echo "Giriş bitince /exit yazıp çık, sonra Resolve'daki panelde Bağla'ya yeniden bas."
+echo
+claude
+"""
+CODEX_BAGLA = """#!/bin/bash
+clear
+echo "85 Color Lab · Codex (ChatGPT) bağlama"
+echo
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+if command -v codex >/dev/null 2>&1 || [ -x /Applications/Codex.app/Contents/Resources/codex-cli/bin/codex ]; then
+  echo "Codex zaten kurulu."
+else
+  echo "Codex resmî kurulum komutu çalışıyor (https://chatgpt.com/codex/install.sh) ..."
+  if ! curl -fsSL https://chatgpt.com/codex/install.sh | sh; then
+    echo; echo "Kurulum olmadı. https://github.com/openai/codex adresindeki adımlara bak, sonra panelde Bağla'ya yeniden bas."
+    read -n 1 -p "Kapatmak için bir tuşa bas"; exit 1
+  fi
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+echo
+echo "Şimdi ChatGPT hesabınla giriş yapılacak (tarayıcı açılır)."
+CODEX="$(command -v codex || echo /Applications/Codex.app/Contents/Resources/codex-cli/bin/codex)"
+"$CODEX" login || "$CODEX"
+echo
+echo "Bitti. Bu pencereyi kapatıp Resolve'daki panelde Bağla'ya yeniden bas."
+"""
+
+
+def baglama_penceresi(durum):
+    """Bağlama adımı: Claude ya da Codex seçtirir (osascript penceresi). Dönen: "claude", "codex" ya da None (sonra). Hiçbir şey kendiliğinden kurulmaz:
+    kurulum komutu yalnız kişi düğmeye basınca, Terminal'de görünür biçimde çalışır."""
+    if durum == "codex_giris":
+        mesaj = ("Codex bu Mac'te kurulu ama ChatGPT hesabıyla giriş yapılmamış, o yüzden panel şimdilik yapay zekâsız yerel yorumlayıcıyla çalışıyor.\n\n"
+                 "'Giriş yap'a basınca Terminal açılır ve ChatGPT girişi başlar. Bitince panelde 'Bağla'ya yeniden bas.")
+        dugmeler, varsayilan, eslesme = '{"Sonra", "Giriş yap (Codex)"}', "Giriş yap (Codex)", {"Giriş yap (Codex)": "codex"}
+    else:
+        mesaj = ("85 Color Lab, renk isteklerini senin Claude ya da ChatGPT (Codex) aboneliğinle yorumlar, ek ücret yok. İkisi de bu Mac'te bulunamadı; "
+                 "bağlamadan yalnız yapay zekâsız yerel yorumlayıcı çalışır.\n\nHangisini bağlayalım? Seçince Terminal açılır, resmî kurulum komutu çalışır "
+                 "ve giriş yapman istenir. Bitince panelde 'Bağla'ya yeniden bas.")
+        dugmeler, varsayilan, eslesme = '{"Sonra", "Codex (ChatGPT)", "Claude"}', "Claude", {"Claude": "claude", "Codex (ChatGPT)": "codex"}
+    try:
+        c = subprocess.run(["osascript", "-e", "on run a", "-e", f'display dialog (item 1 of a) with title "85 Color Lab · Bağla" buttons {dugmeler} default button "{varsayilan}"',
+                            "-e", "end run", mesaj], capture_output=True, text=True, timeout=600)
+    except Exception:
+        return None
+    if c.returncode != 0:
+        return None
+    for ad, kod in eslesme.items():
+        if ad in (c.stdout or ""):
+            return kod
+    return None
+
+
+def baglama_baslat(kod):
+    """Seçilen aracın bağlama betiğini KIT'e yazıp Terminal'de açar (open ... .command). Dönen: günlük satırı."""
+    govde, ad = (CLAUDE_BAGLA, "Baglan_Claude.command") if kod == "claude" else (CODEX_BAGLA, "Baglan_Codex.command")
+    yol = os.path.join(KIT, ad)
+    with open(yol, "w", encoding="utf-8") as fh:
+        fh.write(govde)
+    os.chmod(yol, 0o755)
+    subprocess.Popen(["open", yol])
+    return f"{'Claude' if kod == 'claude' else 'Codex'} bağlama Terminal'de açıldı ({ad}). Giriş bitince panelde 'Bağla'ya yeniden bas."
+
+
+def baglanti_yenile(sessiz=False):
+    """Bağlantıyı yeniden denetler; bağlıysa yorumlayıcıyı seçer ve düğmeyi gizler. True: bağlı."""
+    idx, durum, nota = yorumlayici_bul()
+    BAGLANTI.update(durum=durum, **{"not": nota})
+    if durum in ("claude", "codex"):
+        I["yorum"].CurrentIndex = idx
+        I["baglan"].Hidden = True
+        yorum_degisti()
+        log(f"{'Claude' if durum == 'claude' else 'Codex (ChatGPT)'} bağlı: yorumlayıcı olarak seçildi.")
+        return True
+    I["baglan"].Hidden = False
+    yorum_degisti()
+    if not sessiz:
+        log(f"Yorumlayıcı bağlı değil: {nota}")
+    return False
+
+
+def baglan_tikla(ev=None):
+    if baglanti_yenile(sessiz=True):
+        I["durum"].Text = "Yorumlayıcı bağlı."
+        return
+    kod = arkada(baglama_penceresi, BAGLANTI["durum"])
+    if kod:
+        try:
+            log(baglama_baslat(kod))
+            I["durum"].Text = "Terminal'de bağlamayı bitir, sonra 'Bağla'ya yeniden bas."
+        except Exception as e:
+            log(f"Bağlama betiği açılamadı ({type(e).__name__}: {e}).")
+    else:
+        I["durum"].Text = "Bağlama sonraya bırakıldı: 'Bağla' düğmesiyle istediğin zaman yapabilirsin."
+
+
+def baglama_yokla():
+    """Açılış penceresinin yanıtı (arka iş parçacığından gelir) ana iş parçacığında işlenir."""
+    b = BAGLANTI.get("bekleyen")
+    if not b or not b.get("bitti"):
+        return
+    BAGLANTI["bekleyen"] = None
+    if b.get("kod"):
+        try:
+            log(baglama_baslat(b["kod"]))
+            I["durum"].Text = "Terminal'de bağlamayı bitir, sonra 'Bağla'ya yeniden bas."
+        except Exception as e:
+            log(f"Bağlama betiği açılamadı ({type(e).__name__}: {e}).")
+
+
+def baglama_acilis():
+    """Panel açılırken Claude da Codex da bağlı değilse bağlama adımı doğrudan gelir (yerel yorumlayıcıya sessizce düşülmez); pencere arka planda açılır."""
+    if BAGLANTI["durum"] in ("claude", "codex"):
+        return
+    log(f"Yorumlayıcı bağlı değil: {BAGLANTI['not']} Bağlama adımı açıldı ('Bağla' düğmesiyle sonra da yapılır).")
+    b = BAGLANTI["bekleyen"] = {"bitti": False, "kod": None}
+
+    def calis():
+        try:
+            b["kod"] = baglama_penceresi(BAGLANTI["durum"])
+        finally:
+            b["bitti"] = True
+    threading.Thread(target=calis, daemon=True).start()
+
+
 def yorum_degisti(ev=None):
     mod = I["yorum"].CurrentIndex
     I["yorum_mod"].Text = {
         YORUM_ABONELIK: "Claude aboneliğinle çalışır, ek ücret yok.",
         YORUM_CODEX: "ChatGPT aboneliğinle Codex üzerinden çalışır, ek ücret yok.",
-        YORUM_YEREL: "Yapay zekâsız yerel yorumlayıcı. İnternet gerekmez.",
+        YORUM_YEREL: ("Yapay zekâsız yerel yorumlayıcı. İnternet gerekmez." if BAGLANTI["durum"] in ("claude", "codex") else
+                      "Claude ya da Codex bağlı değil, yalnız yapay zekâsız yerel yorumlayıcı çalışır. " + BAGLANTI["not"] + " 'Bağla'ya bas."),
         YORUM_CLAUDE: "Claude API (ücretli). Anahtar Gelişmiş'te; yoksa aboneliğin kullanılır.",
         YORUM_CHATGPT: "OpenAI API (ücretli). Anahtar Gelişmiş'te.",
         YORUM_LMSTUDIO: "Bu Mac'teki LM Studio modeli: internet ve ücret yok, ders defterinden öğrenir. Kapalıysa ilk istekte açılır.",
@@ -10250,6 +10701,7 @@ def zamanlayici(ev=None):
     if DURUM.get("toplu_is"):
         return
     guncelleme_bildir()
+    baglama_yokla()
     ogren_zamanla()
     # Proje kapandı ya da başka projeye geçildi (Resolve'dan çıkış dahil): panel kendini kapatır.
     ad = proje_adi()
@@ -10310,7 +10762,7 @@ def canli_degisti(ev=None):
 
 
 ANA = {WID, "yenile", "mod_stil", "mod_klip", "kategori", "stil", "galeri_ac", "refyap", "refyukle", "mod_profil", "ajans", "musteri", "profil_ac", "kamera", "tarz", "s_guc", "devamli",
-       "olustur", "orijinal", "temizle", "canli", "geri", "ileri", "yorum", "hiz", "yz_ust", "yz_ust_caba", "yz_calisan", "yz_calisan_caba", "komut", "yaz", "yerel_uygula", "toplu", "ogren", "ogren_tl", "durdur", "gelismis",
+       "olustur", "orijinal", "temizle", "canli", "geri", "ileri", "yorum", "baglan", "hiz", "yz_ust", "yz_ust_caba", "yz_calisan", "yz_calisan_caba", "komut", "yaz", "yerel_uygula", "toplu", "ogren", "ogren_tl", "durdur", "gelismis",
        "kucult", "is_node", "is_beyaz", "is_isik", "is_look", "is_kapsam", "is_uygula", "gelistir_alan", "gelistir_yon", "gelistir", "rapor_ac"}
 
 
@@ -11131,6 +11583,7 @@ bagla("yz_calisan_caba", "CurrentIndexChanged", lambda ev: yz_caba_degisti("cali
 bagla("yaz", "Clicked", komut_uygula)
 bagla("komut", "ReturnPressed", komut_uygula)
 bagla("yerel_uygula", "Clicked", yerel_oneriyi_uygula)
+bagla("baglan", "Clicked", baglan_tikla)
 bagla("claude_sor", "Clicked", lambda ev: komut_uygula(claude=True))
 bagla("refyap", "Clicked", ref_yap)
 bagla("esle", "Clicked", esle_tek)
@@ -11367,6 +11820,10 @@ if canli_t is not None:
     I["durum"].Text = "Anlık: klip değişince panel yenilenir, ayar değişince klibe yansır."
 else:
     I["durum"].Text = "Bu Resolve sürümünde zamanlayıcı yok: klip değişince Yenile'ye, ayar değişince 'Rengi oluştur'a bas."
+try:
+    baglama_acilis()
+except Exception as e:
+    log(f"Bağlama adımı açılamadı ({type(e).__name__}: {e}).")
 gunluk_dosyaya("=" * 6 + f" panel açıldı {time.strftime('%Y-%m-%d %H:%M:%S')} · Resolve {RESOLVE_SURUM_HAM!r} · Python {sys.version.split()[0]} · zstd {X.ZSTD_YOL or 'yok'}")
 if KENDI_LUT_OZET["look"] or KENDI_LUT_OZET["donusum"]:
     log(f"Bu Mac'in LUT'ları: {KENDI_LUT_OZET['look']} Rec.709 look LUT'u stil listesinde ('{KLU.KATEGORI}' kategorisi; kamera dönüşümünden sonra uygulanır)"

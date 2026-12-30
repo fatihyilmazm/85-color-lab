@@ -166,6 +166,22 @@ class Test(unittest.TestCase):
         self.assertEqual(G.uygula(self.kit), 0, "ikinci uygula bir şey yapmamalı")
         self.assertFalse(os.path.exists(os.path.join(self.kit, ".guncelleme", "hazir")))
 
+    def test_kisisel_look_ve_tarif_dosyalari_guncellemeden_sonra_durur(self):
+        """30 Aralık: Divriği (ek_looklar.json) ve ARRI tarifi program dosyası değildir; Güncelle ne yazar ne siler, manifest isterse de reddedilir."""
+        ozel = {"ek_looklar.json": '[{"id":"x"}]', "ARRI_tarifleri.json": '{"looklar":{}}', "ARRI_karisim/Divrigi_ab.cube": "LUT_3D_SIZE 2",
+                "panel_gunlugu.txt": "günlük", "renk_koru_kapali.txt": ""}
+        for k, v in ozel.items():
+            os.makedirs(os.path.dirname(os.path.join(self.kit, k)), exist_ok=True)
+            open(os.path.join(self.kit, k), "w", encoding="utf-8").write(v)
+        self.srv.yayinla("99.0.0", self.v2)
+        self.assertEqual(G.kontrol(self.kit, zorla=True), "hazir:99.0.0")
+        self.assertGreater(G.uygula(self.kit), 0)
+        for k, v in ozel.items():
+            self.assertEqual(oku(self.kit, k).decode(), v, k)
+        for k in ("ek_looklar.json", "ARRI_tarifleri.json", "ARRI_karisim/Divrigi_ab.cube", "panel_gunlugu.txt"):
+            with self.assertRaises(G.GuncellemeHatasi):
+                G.guvenli_yol(self.kit, k)
+
     def test_bozuk_ozet(self):
         self.srv.yayinla("99.0.0", self.v2, ozet_bozuk=True)
         with self.assertRaises(G.GuncellemeHatasi):
